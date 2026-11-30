@@ -1,0 +1,100 @@
+# きなこPDF テスト用MSIXビルド（下書き・2026-11-30作成）
+# 目的：ベータ版 v1.0.13-beta を MSIX にして、MIWAが仕事のWindows PCで
+# 「箱入り」のまま使えるか確認するためのテスト版を作る。ストア提出用ではない。
+# 置き場所：リポジトリの .github/workflows/build-msix-test.yml
+# 実行：Actions の workflow_dispatch から手動実行（ベータ版のブランチで実行すること。
+# ブランチ名は開発チャットで確認）。タグでは回さない。
+# 前提：build-exe.yml と同じ構成（直下に secure_local_pdf_editor.pyw / requirements.txt /
+# core/ / ui/ / tests/ / assets/kinako_pdf.ico があること）。
+# AppxManifest.xml は ~/workspace/microsoft-store/msix-test/AppxManifest.xml を
+# リポジトリ直下の msix-test/ に置いて使う想定（このワークフローはそれをコピーする）。
+# アイコンは ~/workspace/microsoft-store/icons/ の完成品を使う（ファイル名は下の表のとおり）。
+name: build-msix-test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-msix-test:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+      - name: Run tests first (fail the build if tests fail)
+        # 注意：テストの実行方法は build-exe.yml と同じもの。ベータ版の全テスト件数
+        # （354件）がこの1コマンドで回るかは開発チャットで確認すること。
+        run: python -m unittest tests.test_core_logic -v
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Build onedir exe with PyInstaller (CI-only tool)
+        # MSIXには onedir（フォルダ形式）が必須。onefile は使わない。
+        run: pyinstaller --noconfirm --onedir --windowed --name KinakoPDF --icon assets/kinako_pdf.ico --add-data "assets;assets" secure_local_pdf_editor.pyw
+      - name: Assemble MSIX package layout
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path msix-package\KinakoPDF
+          Copy-Item -Recurse dist\KinakoPDF\* msix-package\KinakoPDF\
+          Copy-Item msix-test\AppxManifest.xml msix-package\AppxManifest.xml
+          New-Item -ItemType Directory -Force -Path msix-package\Assets
+          # アイコン対応表（~/workspace/microsoft-store/icons/ の完成品）
+          Copy-Item msix-test\icons\kinako_pdf_50x50.png   msix-package\Assets\StoreLogo.png
+          Copy-Item msix-test\icons\kinako_pdf_150x150.png msix-package\Assets\Square150x150Logo.png
+          Copy-Item msix-test\icons\kinako_pdf_44x44.png   msix-package\Assets\Square44x44Logo.png
+          Copy-Item msix-test\icons\kinako_pdf_310x150.png msix-package\Assets\Wide310x150Logo.png
+          Copy-Item msix-test\icons\kinako_pdf_310x310.png msix-package\Assets\Square310x310Logo.png
+          Copy-Item msix-test\icons\kinako_pdf_71x71.png   msix-package\Assets\Square71x71Logo.png
+          # SplashScreen は 620x300 が目安。専用絵がなければ 150x150 を流用（開発チャットで要確認）
+          Copy-Item msix-test\icons\kinako_pdf_150x150.png msix-package\Assets\SplashScreen.png
+          Get-ChildItem -Recurse msix-package | Select-Object FullName, Length
+      - name: Locate Windows SDK tools
+        # MakeAppx / SignTool は Windows SDK に入っているが PATH が通って
+        # いないため、SDK の bin から実ファイルの場所を特定して使う
+        # （2026-11-30 の初回実行で PATH 無しが判明したための対応）。
+        shell: pwsh
+        run: |
+          $sdkBin = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Directory |
+            Where-Object { $_.Name -match '^\d' } | Sort-Object Name -Descending |
+            Select-Object -First 1
+          if (-not $sdkBin) { throw "Windows SDK bin not found" }
+          $tools = Join-Path $sdkBin.FullName "x64"
+          "MAKEAPPX=$(Join-Path $tools 'makeappx.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SIGNTOOL=$(Join-Path $tools 'signtool.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-ChildItem $tools -Filter "*appx*"
+      - name: Pack with MakeAppx
+        shell: pwsh
+        run: '& $env:MAKEAPPX pack /d msix-package /p KinakoPDF-1.0.13.0-test.msix'
+
+      - name: Create self-signed test certificate and sign
+        shell: pwsh
+        run: |
+          # 証明書のCNは manifest の Publisher と完全一致させること
+          $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=6881A3D5-22F9-415F-9C7B-817BDA93068C" -KeyUsage DigitalSignature -FriendlyName "KinakoPDF test" -CertStoreLocation "Cert:\CurrentUser\My" -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+          Export-Certificate -Cert $cert -FilePath KinakoPDF-test.cer
+          # 署名は秘密鍵のあるストア内の証明書を指紋で指定する
+          # （.cer は公開鍵のみで署名には使えない）。
+          & $env:SIGNTOOL sign /fd SHA256 /sha1 $cert.Thumbprint /v KinakoPDF-1.0.13.0-test.msix
+      - name: Upload test MSIX and certificate
+        uses: actions/upload-artifact@v4
+        with:
+          name: KinakoPDF-msix-test
+          path: |
+            KinakoPDF-1.0.13.0-test.msix
+            KinakoPDF-test.cer
+          retention-days: 30
+
+# MIWAへのインストール手順（開発チャットで案内する想定）：
+# 1. KinakoPDF-test.cer を右クリック→「証明書のインストール」→「ローカル コンピューター」→
+#    「証明書をすべて次のストアに配置する」→「信頼されたルート証明機関」を選んで完了
+# 2. KinakoPDF-1.0.13.0-test.msix をダブルクリックしてインストール
+# 3. スタートメニューから「きなこPDF」を開いて、仕事で普通に使う
+# 不具合が出たら exe 版（v1.0.13-beta）と比べて切り分ける。設定の保存先が
+# MSIX特有の場所になる点に注意（箱入りの確認ポイント）。

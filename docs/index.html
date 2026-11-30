@@ -20,8 +20,9 @@ header{background:linear-gradient(180deg,#fdf6e3,#fffaf0);text-align:center;bord
 header img.icon{width:120px;height:120px;border-radius:28px;box-shadow:0 4px 16px rgba(0,0,0,.15)}
 h1{font-size:2em;margin:12px 0 4px;letter-spacing:.05em;text-align:center}
 .tagline{color:var(--red);font-weight:bold;font-size:1.1em;margin:4px 0 12px;text-align:center;text-indent:0}
-.btn{display:inline-block;background:var(--red);color:#fff;padding:15px 34px;border-radius:999px;text-decoration:none;font-weight:bold;margin:14px 0 6px;box-shadow:0 3px 10px rgba(192,57,43,.35)}
-.btn:hover{opacity:.9}
+.btn{display:inline-block;background:var(--red);color:#fff;padding:15px 34px;border-radius:999px;text-decoration:none;font-weight:bold;margin:14px 0 6px;box-shadow:0 3px 10px rgba(192,57,43,.35);transition:transform .15s ease-out,opacity .15s ease-out;-webkit-tap-highlight-color:transparent}
+@media (hover:hover){.btn:hover{opacity:.9}}
+.btn:active{transform:scale(.96)}
 p{text-align:left;text-indent:1em;margin:12px 0}
 .center{text-align:center;text-indent:0}
 .catch{text-align:center;text-indent:0;font-size:1.05em;line-height:2.1;margin:14px 0 4px}
@@ -40,6 +41,20 @@ a{color:var(--red)}
 .pill{display:inline-block;background:#fbeee8;color:var(--red);border-radius:999px;padding:2px 12px;font-size:.85em;font-weight:bold;margin-right:6px}
 .trial{background:#f4f1ea;border:1px dashed #b9a98a;border-radius:12px;padding:12px 16px;margin:16px 0;font-size:.85em;line-height:1.8}
 .trial p{margin:8px 0}
+@media (prefers-reduced-motion:no-preference){html{scroll-behavior:smooth}}
+.toc{background:var(--soft);border:1px solid var(--line);border-radius:16px;padding:14px 18px;margin:0}
+.toc p{text-align:center;text-indent:0;margin:6px 0}
+.toc a{display:inline-block;background:#fff;border:1px solid var(--line);border-radius:999px;padding:4px 14px;margin:3px 2px;text-decoration:none;font-size:.95em;transition:background-color .15s ease-out,transform .15s ease-out;-webkit-tap-highlight-color:transparent}
+@media (hover:hover){.toc a:hover{background:#fbeee8}}
+.toc a:active{transform:scale(.96)}
+@media (prefers-reduced-motion:no-preference){
+@keyframes fadeUp{from{opacity:0;transform:translateY(12px);filter:blur(4px)}to{opacity:1;transform:translateY(0);filter:blur(0)}}
+header img.icon,header h1,header .tagline,header .catch,header .catch+p{animation:fadeUp .3s ease-out both}
+header h1{animation-delay:.1s}
+header .tagline{animation-delay:.2s}
+header .catch{animation-delay:.3s}
+header .catch+p{animation-delay:.4s}
+}
 </style>
 </head>
 <body>
@@ -48,19 +63,43 @@ a{color:var(--red)}
 <h1>きなこPDF</h1>
 <p class="tagline">無料PDF編集ソフト・完全ローカルで安全</p>
 <p class="catch">無料で使えるPDF編集ソフトです。<br>完全ローカルで、書類を外に送らない安心設計。<br>PDFの処理はすべて、自分のパソコンの中で完結します。</p>
-<p class="center"><a class="btn" href="https://github.com/kinakopdf/kinakopdf/releases/download/v1.0.5/KinakoPDF.exe">無料ダウンロード（KinakoPDF.exe）</a></p>
-<p><small>現在の安定版は v1.0.5（2026-11-21公開）です。インストール不要。ダウンロードしてダブルクリックするだけで起動します。USBメモリに入れて持ち運ぶこともできます。exe 版は GitHub Actions で自動ビルドしています。</small></p>
+<p class="center"><a class="btn" href="https://github.com/kinakopdf/kinakopdf/releases/download/v1.0.13/KinakoPDF.exe">無料ダウンロード（KinakoPDF.exe）</a></p>
+<p><small>現在の安定版は v1.0.13（2026-12-01公開）です。インストール不要。ダウンロードしてダブルクリックするだけで起動します。USBメモリに入れて持ち運ぶこともできます。exe 版は GitHub Actions で自動ビルドしています。</small></p>
+<p class="center"><a class="btn" href="https://apps.microsoft.com/detail/9NZQX9NGKPVJ">Microsoft Storeで入手する</a></p>
+<p><small>Microsoft Storeでも公開しています（2026-12-01公開）。ストアから入れると、インストールと更新がストアの仕組みで完結します。中身は上のexe版と同じアプリで、機能も使い方も同じです。お使いの方法に合わせて選んでください。</small></p>
+<p class="center"><a class="btn" href="https://github.com/kinakopdf/kinakopdf/releases/download/v1.0.7-ocr/KinakoPDF-ocr.exe">OCR強化版ダウンロード（KinakoPDF-ocr.exe）</a></p>
+<p><small>OCR強化版は v1.0.7-ocr（2026-11-26公開・お試し版）です。文字認識に国会図書館の「NDLOCR-Lite」を使っていて、スキャンした書類の金額や日付を読み取るのが得意です。読み取り用のモデルを同梱しているため、ファイルは約328MBと大きめです。初回の文字認識は準備に少し時間がかかります。安定版と並べて使うこともできます。適用時にOCRの文字が埋め込まれないことがあった問題を直しました（標準で文字も埋め込む設定に変更）。回転したページへの埋め込みも調査し、ページの枠情報が特殊なPDFで処理が止まる不具合を直しました。回転したページで、検索のハイライトや「テキスト編集」で選んだ文字の位置がずれて表示される不具合も直しました。</small></p>
+<div class="card">
+<p class="center"><span class="pill">広告</span><small>この欄はアフィリエイト広告です。リンク先でお買い物があると、サイト運営に紹介料が入ることがあります。</small></p>
+<h2>リフレッシュのお供に</h2>
+<p>きなこPDFは無料で公開しています。気に入っていただけたら、お仕事の合間のリフレッシュに、コーヒーやチョコはいかがですか。こちらのリンクから買っていただけると、紹介料がサイト運営の励みになります。</p>
+<div style="display:flex;flex-wrap:wrap;gap:12px;justify-content:center">
+<table cellpadding="0" cellspacing="0" border="0" style=" border:1px solid #ccc; width:300px;"><tbody><tr style="border-style:none;"><td style="vertical-align:top; border-style:none; padding:10px; width:44px;"><a href="https://rpx.a8.net/svt/ejp?a8mat=4BGPOO+59BV5E+2HOM+BWGDT&rakuten=y&a8ejpredirect=https%3A%2F%2Fhb.afl.rakuten.co.jp%2Fhgc%2Fg00sjjg4.2bo11ab8.g00sjjg4.2bo1245d%2Fa26112085085_4BGPOO_59BV5E_2HOM_BWGDT%3Fpc%3Dhttps%253A%252F%252Fitem.rakuten.co.jp%252Fyabu-coffee%252F10000044%252F%26m%3Dhttp%253A%252F%252Fm.rakuten.co.jp%252Fyabu-coffee%252Fi%252F10000044%252F%26rafcid%3Dwsc_i_is_b1b8fb4b-bd78-42e9-a4f1-97a9ee3fe90c" rel="nofollow"><img style="max-width: initial;" border="0" alt="" src="https://thumbnail.image.rakuten.co.jp/@0_mall/yabu-coffee/cabinet/07951229/imgrc0130907002.jpg?_ex=64x64"></a></td><td style="font-size:12px; vertical-align:middle; border-style:none; padding:10px;"><p style="padding:0; margin:0;"><a href="https://rpx.a8.net/svt/ejp?a8mat=4BGPOO+59BV5E+2HOM+BWGDT&rakuten=y&a8ejpredirect=https%3A%2F%2Fhb.afl.rakuten.co.jp%2Fhgc%2Fg00sjjg4.2bo11ab8.g00sjjg4.2bo1245d%2Fa26112085085_4BGPOO_59BV5E_2HOM_BWGDT%3Fpc%3Dhttps%253A%252F%252Fitem.rakuten.co.jp%252Fyabu-coffee%252F10000044%252F%26m%3Dhttp%253A%252F%252Fm.rakuten.co.jp%252Fyabu-coffee%252Fi%252F10000044%252F%26rafcid%3Dwsc_i_is_b1b8fb4b-bd78-42e9-a4f1-97a9ee3fe90c" rel="nofollow">【高評価★4.75】 高級 ドリップコーヒー お試し おしゃれ コーヒーギフト 送料無料 8種セット &times; 10g | 8袋 詰め合わせ 冬ギフト お歳暮 年末年始 自家焙煎 ブレンド 本格 プレゼント 内祝 誕生日 飲み比べ こだわり ドリップバッグ メール便 挨拶 やぶ珈琲</a></p><p style="color:#666; margin-top:5px; line-height:1.5;">価格:<span style="font-size:14px; color:#C00; font-weight:bold;">1980円</span><br><span style="font-size:10px; font-weight:normal;">(2026/11/24 07:57時点)</span><br><span style="font-weight:bold;">感想(740件)</span></p></td></tr></tbody></table>
+<img border="0" width="1" height="1" src="https://www13.a8.net/0.gif?a8mat=4BGPOO+59BV5E+2HOM+BWGDT" alt="">
+<table cellpadding="0" cellspacing="0" border="0" style=" border:1px solid #ccc; width:300px;"><tbody><tr style="border-style:none;"><td style="vertical-align:top; border-style:none; padding:10px; width:44px;"><a href="https://rpx.a8.net/svt/ejp?a8mat=4BGPOO+59BV5E+2HOM+BWGDT&rakuten=y&a8ejpredirect=https%3A%2F%2Fhb.afl.rakuten.co.jp%2Fhgc%2Fg00sjjg4.2bo11ab8.g00sjjg4.2bo1245d%2Fa26112085085_4BGPOO_59BV5E_2HOM_BWGDT%3Fpc%3Dhttps%253A%252F%252Fitem.rakuten.co.jp%252Flindt-chocolate%252F9800606%252F%26m%3Dhttp%253A%252F%252Fm.rakuten.co.jp%252Flindt-chocolate%252Fi%252F10001570%252F%26rafcid%3Dwsc_i_is_a9f492a7-8ef9-40e2-ab89-4bc43a1ee283" rel="nofollow"><img style="max-width: initial;" border="0" alt="" src="https://thumbnail.image.rakuten.co.jp/@0_mall/lindt-chocolate/cabinet/imgrc0124125393.jpg?_ex=64x64"></a></td><td style="font-size:12px; vertical-align:middle; border-style:none; padding:10px;"><p style="padding:0; margin:0;"><a href="https://rpx.a8.net/svt/ejp?a8mat=4BGPOO+59BV5E+2HOM+BWGDT&rakuten=y&a8ejpredirect=https%3A%2F%2Fhb.afl.rakuten.co.jp%2Fhgc%2Fg00sjjg4.2bo11ab8.g00sjjg4.2bo1245d%2Fa26112085085_4BGPOO_59BV5E_2HOM_BWGDT%3Fpc%3Dhttps%253A%252F%252Fitem.rakuten.co.jp%252Flindt-chocolate%252F9800606%252F%26m%3Dhttp%253A%252F%252Fm.rakuten.co.jp%252Flindt-chocolate%252Fi%252F10001570%252F%26rafcid%3Dwsc_i_is_a9f492a7-8ef9-40e2-ab89-4bc43a1ee283" rel="nofollow">【公式】 リンツ チョコレート リンドール テイスティングセット 16個入｜クリスマス ギフト 可愛い スイーツ お菓子 おしゃれ 誕生日 手土産 お礼 お返し 家族 子供 個包装 ご褒美 自分へのご褒美 プチギフト【レビューキャンペーン対象】</a></p><p style="color:#666; margin-top:5px; line-height:1.5;">価格:<span style="font-size:14px; color:#C00; font-weight:bold;">2980円</span><br><span style="font-size:10px; font-weight:normal;">(2026/11/24 07:58時点)</span><br><span style="font-weight:bold;">感想(3290件)</span></p></td></tr></tbody></table>
+<img border="0" width="1" height="1" src="https://www19.a8.net/0.gif?a8mat=4BGPOO+59BV5E+2HOM+BWGDT" alt="">
+</div>
+</div>
 <p>今回の更新で、ベータ版で試していた機能が正式版に入りました。「📝 文字データ」（文字データの表示・修正と、スキャンPDFの内部文字の差し替え）、見開きリーダーの強化、ボタンの整理と並び替えなどです。</p>
 <p class="center"><a href="chromebook.html">Chromebookの方はこちら →</a></p>
 <div class="trial">
-<p><strong>ベータ版（お試し）</strong> — ベータ版の機能は v1.0.5 で正式版に取り込まれました。新しいベータ版は準備中です。</p>
+<p><strong>ベータ版（お試し）</strong> — ベータ版 v1.0.13-beta は、安定版 v1.0.13 に昇格しました。上の「無料ダウンロード」からどうぞ。次のベータ版は準備中です。</p>
 <p><strong>多機能版</strong> — 安定版にない機能を試せる実験版です。<a href="trial-multi.html">多機能版はこちら →</a></p>
 </div>
 </header>
 
+<section style="padding-top:6px;padding-bottom:6px">
+<div class="toc">
+<p><strong>このページの内容</strong></p>
+<p><a href="#about">きなこPDFについて</a><a href="#features">できること</a><a href="#howto">使い方</a><a href="#tools">その他のソフト・ツール</a><a href="#accounting">会計事務所向け</a></p>
+<p><small>きなこPDFのほかに、ブラウザで使える道具も下のほうで公開しています。</small></p>
+</div>
+</section>
+
+
 <section>
 <div class="story">
-<h2>なぜ作ったのか</h2>
+<h2 id="about">なぜ作ったのか</h2>
 <p>個人情報の流出のニュースは、あとを絶ちません。便利なAIに書類をアップロードすれば、面倒な作業は一瞬で片付きます。しかし、その書類の中には、名前や住所、カード番号など、大切な個人情報が入っています。</p>
 <p>きなこPDFは、そんな不安から生まれました。<strong>AIにアップロードする前に、自分のパソコンの中で個人情報を消しておくためのソフト</strong>です。墨消しで名前や住所を物理的に消してからアップロードすれば、大切な情報を外に出さずにすみます。</p>
 <p>作ったのは大きな会社ではなく、個人です。目指したのは「自分の大切な書類を、自分で守れる道具」。機能の派手さよりも、安心して使えることをいちばんに考えて作っています。</p>
@@ -78,7 +117,7 @@ a{color:var(--red)}
 </section>
 
 <section>
-<h2>できること</h2>
+<h2 id="features">できること</h2>
 <div class="card">
 <ul>
 <li><span class="pill">墨消し</span><strong>墨消し（物理削除）</strong> — 上から塗りつぶす方式とは違い、選んだ文字や画像のデータを完全に削除し、復旧できないようにします。保存したあとのPDFをほかのソフトで開いても、消した内容は復活しません。消したあと、文字が本当に残っていないかを自動で検証する機能つきです</li>
@@ -104,7 +143,7 @@ a{color:var(--red)}
 </section>
 
 <section>
-<h2>使い方（3ステップ）</h2>
+<h2 id="howto">使い方（3ステップ）</h2>
 <div class="card">
 <ol>
 <li>上のボタンから KinakoPDF.exe をダウンロードする</li>
@@ -112,7 +151,7 @@ a{color:var(--red)}
 <li>PDFを開いて、墨消しや編集をする</li>
 </ol>
 <p><small>ソースコード版を使う場合：Python 3.11以上、PyQt6、PyMuPDF（requirements.txtに記載）が必要です。<code>python secure_local_pdf_editor.pyw</code> で起動します。新しいライブラリは追加していません。</small></p>
-<p><small>※ 安定版 v1.0.5 を公開中です（2026-11-21）。</small></p>
+<p><small>※ 安定版 v1.0.13 を公開中です（2026-12-01）。</small></p>
 </div>
 </section>
 
@@ -169,11 +208,51 @@ a{color:var(--red)}
 </section>
 
 <section>
-<h2>会計事務所向け</h2>
-<p>会計のお仕事に役立つ道具も、少しずつ公開しています。</p>
-<p><strong>確定申告シミュレーター（試作中）</strong> — 特定口座（源泉徴収あり）の確定申告で、申告したほうが得かどうかを世帯全体で試算できます（名古屋市・尾張旭市・東京23区・横浜市・大阪市・京都市・神戸市・福岡市対応）。<br>
-<a href="shinkoku-simulator.html">確定申告シミュレーター（試作中）を開く →</a><br>
-<small>試作中です。計算結果について責任は負えません。あくまで試算としてお使いください。実際の申告は税務署・市役所にご確認ください。</small></p>
+<h2 id="tools">その他のソフト・ツール</h2>
+<p>きなこPDFのほかに、ブラウザでそのまま使える道具も公開しています。ダウンロードは不要で、どれも無料で使えます。</p>
+<p><strong>確定申告シミュレーター（試作品）</strong> — 特定口座（源泉徴収あり）の確定申告で、申告したほうが得かどうかを世帯全体で試算できます（名古屋市・尾張旭市・東京23区・横浜市・大阪市・京都市・神戸市・福岡市対応）。<br>
+<a href="shinkoku-simulator.html">確定申告シミュレーター（試作品）を開く →</a><br>
+<small>試作品です。計算結果について責任は負えません。あくまで試算としてお使いください。実際の申告は税務署・市役所にご確認ください。</small><br>
+<small>※多分、確定申告の時期までテストしません（汗）</small></p>
+<p><strong>年末調整印刷システム</strong> — 年末調整の申告書（扶養控除等・基礎控除等・保険料控除）に文字だけを印刷するための道具です。手書き用の用紙をもらった方が、パソコンで入力して、用紙に文字だけを重ねて印刷できます。令和8・9年分の国税庁様式に対応しています。<br>
+<a href="nencho-print.html">年末調整印刷システムを開く →</a><br>
+<small>入力した内容は、お使いのパソコンのブラウザの中にだけ保存され、外部へ送信されることはありません。マイナンバーの入力欄はありません。印刷の前に、試し印刷で印字の位置をご確認ください。</small></p>
+<p><strong>振替伝票印刷システム</strong> — 会計ソフトの仕訳CSV（ミロク式・TKC・JDL・弥生・freee・汎用）から振替伝票を作り、市販の伝票用紙（コクヨ テ-10、A4タテ3面判の汎用伝票）に印刷するための道具です。手入力でも伝票を作れます。<br>
+<a href="furikae-print.html">振替伝票印刷システムを開く →</a><br>
+<small>入力した内容は、お使いのパソコンのブラウザの中にだけ保存され、外部へ送信されることはありません。印刷の前に、試し印刷で印字の位置をご確認ください。</small><br>
+<small>※自分用に作りましたが、私の環境ではコクヨの伝票はプリンターに詰まることがわかったので使えませんでした涙。一回り大きい事務所のオリジナル伝票と、MJSの仕訳日記帳出力で作動したのを確認しております。他の会計ソフトからの取り込みは試していないので、ダメそうなら汎用を使ってください。</small></p>
+<p><strong>ふるさと納税限度額シミュレーター（作成中）</strong> — ふるさと納税で自己負担2,000円で済む寄附の上限を、詳しく計算する道具です。給与・事業・不動産など複数の所得に対応し、医療費控除や住宅ローン控除の影響も計算に入れます。計算の根拠も表示します。令和8年分（2026年中の寄附）に対応しています。<br>
+<a href="furusato-simulator.html">ふるさと納税限度額シミュレーター（作成中）を開く →</a><br>
+<small>作成中です。計算結果について責任は負えません。あくまで試算としてお使いください。入力した内容は、お使いのパソコンのブラウザの中にだけあり、外部へ送信されることはありません。</small></p>
+<p><strong>消費税法問題集（4択ドリル）</strong> — 税理士試験・消費税法の本試験問題（第69回〜第76回）の計算問題を、論点ごとに4択へ分けた問題集です。全320問、資料と計算式つきで、スマホでもPCでも解けます。<br>
+<a href="shouhizei-quiz.html">消費税法問題集を開く →</a><br>
+<small>解答は大手予備校の解答速報を参考に作成したもので、公式の解答ではありません。学習の目安としてお使いください。</small></p>
+<p><strong>消費税法問題集（理論編）</strong> — 税理士試験・消費税法の本試験問題（第69回〜第76回）の理論問題を、論点ごとに4択へ分けた問題集です。全175問、条文や制度の取扱いを一問ずつ確認できます。スマホでもPCでも解けます。<br>
+<a href="shouhizei-quiz-riron.html">消費税法問題集（理論編）を開く →</a><br>
+<small>解答は大手予備校の解答速報を参考に作成したもので、公式の解答ではありません。学習の目安としてお使いください。</small></p>
+</section>
+
+<section>
+<h2 id="accounting">会計事務所向け</h2>
+<p>会計のお仕事向けの道具は、上の「その他のソフト・ツール」にまとめました。こちらは、おすすめの会計サービス（広告）のご案内です。</p>
+<div class="card">
+<p class="center"><span class="pill">広告</span><strong>おすすめの会計サービス（PR）</strong></p>
+<p>この欄はアフィリエイト広告です。リンク先でお申込みがあると、サイト運営に紹介料が入ることがあります。会計ソフトや請求書サービスを探している方へ、代表的なサービスを並べました。</p>
+<h3>会計ソフト・請求書</h3>
+<ul>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+BG3V42+1TQK+5YJRM" rel="nofollow">法改正も安心！基本料金内で対応可能【freee会計】</a><img border="0" width="1" height="1" src="https://www14.a8.net/0.gif?a8mat=4BGS12+BG3V42+1TQK+5YJRM" alt=""> — クラウド型の会計ソフトです</li>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+AP7H6A+4JGQ+60OXE" rel="nofollow">6つのサービスがセットで使える マネーフォワード クラウド会計</a><img border="0" width="1" height="1" src="https://www16.a8.net/0.gif?a8mat=4BGS12+AP7H6A+4JGQ+60OXE" alt=""> — 法人向けのクラウド会計です</li>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+AQZRZM+4JGQ+BWVTE" rel="nofollow">無料の確定申告自動化ソフト マネーフォワード クラウド確定申告</a><img border="0" width="1" height="1" src="https://www14.a8.net/0.gif?a8mat=4BGS12+AQZRZM+4JGQ+BWVTE" alt=""> — 個人の確定申告向けです</li>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+AYH2OY+3TX8+61Z9D" rel="nofollow">やよいの白色申告オンライン</a><img border="0" width="1" height="1" src="https://www19.a8.net/0.gif?a8mat=4BGS12+AYH2OY+3TX8+61Z9D" alt=""> — 弥生シリーズの申告ソフトです。青色申告オンラインもあります</li>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+APG3MQ+3Q6Y+1Q9Z3Q" rel="nofollow">Misoca（みそか）</a><img border="0" width="1" height="1" src="https://www10.a8.net/0.gif?a8mat=4BGS12+APG3MQ+3Q6Y+1Q9Z3Q" alt=""> — 請求書・見積書・納品書を作って管理するサービスです</li>
+</ul>
+<h3>開業・会社設立</h3>
+<ul>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+AWY41E+4JGQ+1NR29U" rel="nofollow">3ステップで開業手続きが完了！【マネーフォワード クラウド開業届】</a><img border="0" width="1" height="1" src="https://www18.a8.net/0.gif?a8mat=4BGS12+AWY41E+4JGQ+1NR29U" alt=""> — 開業の書類作りを支援するサービスです</li>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+AWC9CA+4JGQ+BZQ0I" rel="nofollow">利用料金無料！3ステップで簡単に会社設立　マネーフォワード 会社設立</a><img border="0" width="1" height="1" src="https://www14.a8.net/0.gif?a8mat=4BGS12+AWC9CA+4JGQ+BZQ0I" alt=""> — 会社設立の書類作りを支援するサービスです</li>
+<li><a href="https://px.a8.net/svt/ejp?a8mat=4BGS12+AYQEUQ+35XE+I3SIA" rel="nofollow">起業のお悩みを相談できる税理士をご紹介【弥生の税理士紹介サービス】</a><img border="0" width="1" height="1" src="https://www14.a8.net/0.gif?a8mat=4BGS12+AYQEUQ+35XE+I3SIA" alt=""> — 弥生の起業支援サービスです</li>
+</ul>
+</div>
 </section>
 
 <section>
@@ -197,6 +276,7 @@ a{color:var(--red)}
 <footer>
 <p><small>きなこPDF（無料公開版） / 運営：KINAKO</small></p>
 <p><small>ソフトへの感想や要望は、<a href="https://forms.gle/syhBvbeCbAi3fXau7">ご感想フォーム</a>からどうぞ。ログインなしで送れます。技術的な報告は<a href="https://github.com/kinakopdf/kinakopdf/issues">GitHubのIssues</a>でも受け付けています。</small></p>
+<p><small><a href="privacy.html">プライバシーポリシー</a></small></p>
 </footer>
 </body>
 </html>

@@ -174,12 +174,12 @@ class TestReaderStore(unittest.TestCase):
         self.assertEqual(self.store.get_position("/tmp/book.pdf"), 2)
 
     def test_history_newest_first_dedup_and_cap(self):
-        for i in range(22):
+        for i in range(25):
             self.store.set_position(f"/tmp/book{i}.pdf", i)
         history = self.store.get_history()
         self.assertEqual(len(history), 20)
-        self.assertEqual(history[0]["path"], os.path.abspath("/tmp/book21.pdf"))
-        self.assertEqual(history[0]["page"], 21)
+        self.assertEqual(history[0]["path"], os.path.abspath("/tmp/book24.pdf"))
+        self.assertEqual(history[0]["page"], 24)
         # 同じファイルを更新すると先頭に来て重複しない
         self.store.set_position("/tmp/book5.pdf", 42)
         history = self.store.get_history()
@@ -327,6 +327,32 @@ class TestReaderDirection(_ReaderTestBase):
         self.assertEqual(reader.current_spread_idx, 0)
 
 
+class TestReaderRotate(_ReaderTestBase):
+    def test_rotate_buttons_exist_and_rotate_current_spread(self):
+        reader = self._make_reader([(595, 842)] * 4)
+        self.assertTrue(hasattr(reader, "btn_hud_rot_left"))
+        self.assertTrue(hasattr(reader, "btn_hud_rot_right"))
+        doc = reader.doc
+        self.assertEqual(doc[0].rotation, 0)
+        reader.rotate_current_spread(90)
+        self._app.processEvents()
+        self.assertEqual(doc[0].rotation, 90)
+        reader.rotate_current_spread(-90)
+        self._app.processEvents()
+        self.assertEqual(doc[0].rotation, 0)
+
+    def test_rotate_marks_edited_and_keeps_anchor_page(self):
+        reader = self._make_reader([(595, 842)] * 6, cover_single=False)
+        reader.set_current_page(2)
+        self._app.processEvents()
+        anchor = reader._current_real_page()
+        reader.rotate_current_spread(90)
+        self._app.processEvents()
+        self.assertTrue(reader._has_edited)
+        # 回転後も同じページを含む見開きに留まる
+        self.assertIn(anchor, reader.spreads[reader.current_spread_idx].page_indices)
+
+
 class TestReaderBlankPages(_ReaderTestBase):
     def test_insert_shifts_pairing_and_remove_restores(self):
         reader = self._make_reader([(595, 842)] * 5, cover_single=True)
@@ -419,13 +445,14 @@ class TestReaderNavigationUi(_ReaderTestBase):
         self.assertEqual(reader.current_spread_idx, 1)
         self.assertEqual(reader.spin_page.value(), 3)
 
-    def test_fullscreen_toggle_and_esc(self):
+    def test_reader_is_fullscreen_only_and_esc_closes(self):
         from PyQt6.QtCore import QEvent, Qt
         from PyQt6.QtGui import QKeyEvent
 
         reader = self._make_reader([(595, 842)] * 4, cover_single=False)
-        self.assertTrue(reader._is_fullscreen)
-        self.assertTrue(reader.btn_hud_fs.isChecked())
+        # 全画面専用: 通常表示へ切り替えるボタンは無い（MIWA 2026-11-30）
+        self.assertFalse(hasattr(reader, "btn_hud_fs"))
+        self.assertTrue(reader.isFullScreen())
 
         def key(k):
             ev = QKeyEvent(
@@ -433,17 +460,41 @@ class TestReaderNavigationUi(_ReaderTestBase):
             )
             reader.keyPressEvent(ev)
 
-        # 全画面中の Esc は全画面を抜けるだけで、リーダーは閉じない
-        key(Qt.Key.Key_Escape)
-        self.assertFalse(reader._is_fullscreen)
-        self.assertFalse(reader.btn_hud_fs.isChecked())
-        self.assertTrue(reader.isVisible())
-        # F で全画面に戻る
+        # F キーでは全画面を抜けない（切り替え機能そのものが無い）
         key(Qt.Key.Key_F)
-        self.assertTrue(reader._is_fullscreen)
-        # ボタンでも切り替えられる
-        reader.btn_hud_fs.click()
-        self.assertFalse(reader._is_fullscreen)
+        self.assertTrue(reader.isVisible())
+        self.assertTrue(reader.isFullScreen())
+        # Esc でリーダーを閉じる（全画面解除ではなく終了）
+        key(Qt.Key.Key_Escape)
+        self.assertFalse(reader.isVisible())
+
+    def test_mouse_move_shows_hud_only_near_bottom(self):
+        from PyQt6.QtCore import QEvent, QPointF, Qt
+        from PyQt6.QtGui import QMouseEvent
+
+        reader = self._make_reader([(595, 842)] * 4, cover_single=False)
+        reader.hud_timer.stop()
+        reader.hud_opacity.setOpacity(0.0)
+        reader.hud_container.hide()
+
+        def move(x, y):
+            ev = QMouseEvent(
+                QEvent.Type.MouseMove, QPointF(x, y),
+                Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+                Qt.KeyboardModifier.NoModifier)
+            reader.mouseMoveEvent(ev)
+            self._app.processEvents()
+
+        # 画面の真ん中でマウスを動かしてもバーは出ない
+        move(reader.width() // 2, reader.height() // 2)
+        self.assertEqual(reader.hud_opacity.opacity(), 0.0)
+        # ページ移動でも出ない（マウスが下の方に無いとき）
+        reader.next_spread()
+        self._app.processEvents()
+        self.assertEqual(reader.hud_opacity.opacity(), 0.0)
+        # 下の方へ持っていくと出る
+        move(reader.width() // 2, reader.height() - 5)
+        self.assertEqual(reader.hud_opacity.opacity(), 1.0)
 
 
 class TestReaderResume(_ReaderTestBase):
