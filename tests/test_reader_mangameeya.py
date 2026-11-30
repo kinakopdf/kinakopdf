@@ -445,15 +445,14 @@ class TestReaderNavigationUi(_ReaderTestBase):
         self.assertEqual(reader.current_spread_idx, 1)
         self.assertEqual(reader.spin_page.value(), 3)
 
-    def test_fullscreen_toggle_and_esc(self):
+    def test_reader_is_fullscreen_only_and_esc_closes(self):
         from PyQt6.QtCore import QEvent, Qt
         from PyQt6.QtGui import QKeyEvent
 
         reader = self._make_reader([(595, 842)] * 4, cover_single=False)
-        self.assertTrue(reader._is_fullscreen)
-        # 全画面中はボタンが「通常表示」と表示される（押すと戻る）
-        self.assertEqual(reader.btn_hud_fs.text(), "🖥 通常表示")
-        self.assertFalse(reader.btn_hud_fs.isCheckable())
+        # 全画面専用: 通常表示へ切り替えるボタンは無い（MIWA 2026-11-30）
+        self.assertFalse(hasattr(reader, "btn_hud_fs"))
+        self.assertTrue(reader.isFullScreen())
 
         def key(k):
             ev = QKeyEvent(
@@ -461,35 +460,13 @@ class TestReaderNavigationUi(_ReaderTestBase):
             )
             reader.keyPressEvent(ev)
 
-        # 全画面中の Esc は全画面を抜けるだけで、リーダーは閉じない
-        key(Qt.Key.Key_Escape)
-        self.assertFalse(reader._is_fullscreen)
-        # 全画面を抜けたらボタンは「全画面」に変わる（押されたままに見えない）
-        self.assertEqual(reader.btn_hud_fs.text(), "🖥 全画面")
-        self.assertTrue(reader.isVisible())
-        # F で全画面に戻る
+        # F キーでは全画面を抜けない（切り替え機能そのものが無い）
         key(Qt.Key.Key_F)
-        self.assertTrue(reader._is_fullscreen)
-        # ボタンでも切り替えられる
-        reader.btn_hud_fs.click()
-        self.assertFalse(reader._is_fullscreen)
-
-    def test_exit_fullscreen_gives_closeable_framed_window(self):
-        from PyQt6.QtCore import Qt
-
-        reader = self._make_reader([(595, 842)] * 4, cover_single=False)
-        reader.set_fullscreen(False)
-        self._app.processEvents()
-        flags = reader.windowFlags()
-        # 通常表示ではタイトルバーの閉じるボタンがある（枠なしのまま
-        # 縮小すると閉じることも動かすこともできなくなる）
-        self.assertTrue(flags & Qt.WindowType.WindowCloseButtonHint)
-        self.assertFalse(flags & Qt.WindowType.FramelessWindowHint)
         self.assertTrue(reader.isVisible())
-        # 全画面に戻すと枠なしに戻る
-        reader.set_fullscreen(True)
-        self._app.processEvents()
-        self.assertTrue(reader.windowFlags() & Qt.WindowType.FramelessWindowHint)
+        self.assertTrue(reader.isFullScreen())
+        # Esc でリーダーを閉じる（全画面解除ではなく終了）
+        key(Qt.Key.Key_Escape)
+        self.assertFalse(reader.isVisible())
 
     def test_mouse_move_shows_hud_only_near_bottom(self):
         from PyQt6.QtCore import QEvent, QPointF, Qt
