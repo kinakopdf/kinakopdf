@@ -23,6 +23,7 @@ h1{font-size:2em;margin:12px 0 4px;letter-spacing:.05em;text-align:center}
 .btn{display:inline-block;background:var(--red);color:#fff;padding:15px 34px;border-radius:999px;text-decoration:none;font-weight:bold;margin:14px 0 6px;box-shadow:0 3px 10px rgba(192,57,43,.35);transition:transform .15s ease-out,opacity .15s ease-out;-webkit-tap-highlight-color:transparent}
 @media (hover:hover){.btn:hover{opacity:.9}}
 .btn:active{transform:scale(.96)}
+.btn-store{background:#0078d4;box-shadow:0 3px 10px rgba(0,120,212,.35)}
 p{text-align:left;text-indent:1em;margin:12px 0}
 .center{text-align:center;text-indent:0}
 .catch{text-align:center;text-indent:0;font-size:1.05em;line-height:2.1;margin:14px 0 4px}
@@ -63,10 +64,11 @@ header .catch+p{animation-delay:.4s}
 <h1>きなこPDF</h1>
 <p class="tagline">無料PDF編集ソフト・完全ローカルで安全</p>
 <p class="catch">無料で使えるPDF編集ソフトです。<br>完全ローカルで、書類を外に送らない安心設計。<br>PDFの処理はすべて、自分のパソコンの中で完結します。</p>
+<p class="center"><a class="btn btn-store" href="https://apps.microsoft.com/detail/9NZQX9NGKPVJ">Microsoft Storeで入手する</a></p>
+<p><small>Microsoft Storeでも公開しています（2026-12-01公開）。ストアから入れると、インストールと更新がストアの仕組みで完結し、セキュリティ警告も出ません。中身は下のexe版と同じアプリで、機能も使い方も同じです。</small></p>
+<p><small>exe版は、新しい版の公開が早く、インストールも不要です。その代わり、ダウンロードのときにセキュリティ警告が出ることがあります。</small></p>
 <p class="center"><a class="btn" href="https://github.com/kinakopdf/kinakopdf/releases/download/v1.0.13/KinakoPDF.exe">無料ダウンロード（KinakoPDF.exe）</a></p>
 <p><small>現在の安定版は v1.0.13（2026-12-01公開）です。インストール不要。ダウンロードしてダブルクリックするだけで起動します。USBメモリに入れて持ち運ぶこともできます。exe 版は GitHub Actions で自動ビルドしています。</small></p>
-<p class="center"><a class="btn" href="https://apps.microsoft.com/detail/9NZQX9NGKPVJ">Microsoft Storeで入手する</a></p>
-<p><small>Microsoft Storeでも公開しています（2026-12-01公開）。ストアから入れると、インストールと更新がストアの仕組みで完結します。中身は上のexe版と同じアプリで、機能も使い方も同じです。お使いの方法に合わせて選んでください。</small></p>
 <p class="center"><a class="btn" href="https://github.com/kinakopdf/kinakopdf/releases/download/v1.0.7-ocr/KinakoPDF-ocr.exe">OCR強化版ダウンロード（KinakoPDF-ocr.exe）</a></p>
 <p><small>OCR強化版は v1.0.7-ocr（2026-11-26公開・お試し版）です。文字認識に国会図書館の「NDLOCR-Lite」を使っていて、スキャンした書類の金額や日付を読み取るのが得意です。読み取り用のモデルを同梱しているため、ファイルは約328MBと大きめです。初回の文字認識は準備に少し時間がかかります。安定版と並べて使うこともできます。適用時にOCRの文字が埋め込まれないことがあった問題を直しました（標準で文字も埋め込む設定に変更）。回転したページへの埋め込みも調査し、ページの枠情報が特殊なPDFで処理が止まる不具合を直しました。回転したページで、検索のハイライトや「テキスト編集」で選んだ文字の位置がずれて表示される不具合も直しました。その後、安定版 v1.0.13 の改修（右クリックでの文字コピー、ページ管理の拡大表示、見開きのページ回転など）を取り込みました（2026-12-01更新）。</small></p>
 <div class="card">
