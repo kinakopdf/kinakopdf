@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- きなこPDF ストア提出用MSIXの設計図（2026-11-30作成）
+     使い方：ベータ版 v1.0.13-beta のソースで onedir ビルドした dist/KinakoPDF の中身と
+     このファイルを同じフォルダ構成にして MakeAppx で固める。
+     Identity の値は ~/workspace/microsoft-store/product-identity.md の予約済み製品IDそのまま。
+     提出用の自己署名証明書は、Publisher と同じ CN=6881A3D5-22F9-415F-9C7B-817BDA93068C で作ること。
+     （証明書のCNと manifest の Publisher が一致しないとインストールできない）
+     バージョンはベータ v1.0.13-beta → 4桁数値の 1.0.13.0 に読み替えたもの。
+     ストア提出用。Partner Centerが取り込み時にストアの署名へ差し替える。 -->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap rescap">
+  <Identity
+    Name="21962PDF.PDF"
+    Publisher="CN=6881A3D5-22F9-415F-9C7B-817BDA93068C"
+    Version="1.0.13.0" />
+  <Properties>
+    <DisplayName>きなこPDF</DisplayName>
+    <PublisherDisplayName>きなこPDF</PublisherDisplayName>
+    <Description>完全ローカルで動く、無料のPDFエディタ</Description>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <Framework>false</Framework>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources>
+    <Resource Language="ja-JP" />
+  </Resources>
+  <Applications>
+    <Application Id="KinakoPDF" Executable="KinakoPDF\KinakoPDF.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="きなこPDF"
+        Description="完全ローカルで動く、無料のPDFエディタ"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png">
+        <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" Square310x310Logo="Assets\Square310x310Logo.png" Square71x71Logo="Assets\Square71x71Logo.png" />
+        <uap:SplashScreen Image="Assets\SplashScreen.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>
