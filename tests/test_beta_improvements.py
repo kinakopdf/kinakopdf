@@ -165,5 +165,65 @@ class TestPageManagerFullscreenButtons(_WindowTestBase):
         self.assertFalse(pm.btn_redock.isVisibleTo(pm))
 
 
+class TestSpreadReaderExitFullscreen(unittest.TestCase):
+    """見開きリーダー: 全画面を抜けたら「残ったまま」にならないこと。
+
+    MIWA 2026-11-30 の実機報告への対策: 解除後はタイトルバー付きの
+    通常ウインドウで、最大化でも画面いっぱいでもない大きさに戻る。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+
+        cls._app = QApplication.instance() or QApplication([])
+
+    def _make_reader(self):
+        import fitz
+
+        from ui.spread_reader import FullscreenSpreadReader
+
+        doc = fitz.open()
+        for _ in range(4):
+            doc.new_page(width=595, height=842)
+        self.addCleanup(doc.close)
+        reader = FullscreenSpreadReader(doc=doc, start_page=0, viewer=None)
+        self.addCleanup(reader.close)
+        self._app.processEvents()
+        return reader
+
+    def test_exit_fullscreen_returns_to_normal_window(self):
+        from PyQt6.QtCore import Qt
+
+        reader = self._make_reader()
+        self.assertTrue(reader.isFullScreen())
+
+        reader.set_fullscreen(False)
+        self._app.processEvents()
+
+        self.assertFalse(reader.isFullScreen())
+        self.assertFalse(reader.isMaximized())
+        self.assertTrue(
+            reader.windowFlags() & Qt.WindowType.WindowTitleHint)
+        avail = reader.screen().availableGeometry()
+        fills = (reader.width() >= avail.width() - 16
+                 and reader.height() >= avail.height() - 16)
+        self.assertFalse(fills)
+
+    def test_exit_after_maximize_cycle_is_not_maximized(self):
+        reader = self._make_reader()
+        reader.set_fullscreen(False)
+        self._app.processEvents()
+        reader.showMaximized()
+        self._app.processEvents()
+        reader.set_fullscreen(True)
+        self._app.processEvents()
+        reader.set_fullscreen(False)
+        self._app.processEvents()
+
+        self.assertFalse(reader.isFullScreen())
+        self.assertFalse(reader.isMaximized())
+
+
 if __name__ == "__main__":
     unittest.main()

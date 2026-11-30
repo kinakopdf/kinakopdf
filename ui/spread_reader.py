@@ -1235,7 +1235,21 @@ class FullscreenSpreadReader(QWidget):
                 | Qt.WindowType.WindowCloseButtonHint
                 | Qt.WindowType.WindowMinMaxButtonsHint)
             self.showNormal()
-            if self.width() < 640 or self.height() < 480:
+            # 全画面を抜けたのに画面いっぱいのままにならないよう、
+            # 最大化状態で戻ってきた場合は最大化も解除し、画面を
+            # ほぼ覆う大きさなら一回り小さいウインドウへ戻す
+            # （MIWA 2026-11-30 の実機報告「全画面が残ったまま」対策）
+            if self.isMaximized():
+                self.setWindowState(
+                    self.windowState() & ~Qt.WindowState.WindowMaximized)
+                self.showNormal()
+            avail = (self.screen().availableGeometry()
+                     if self.screen() is not None else None)
+            if (avail is not None and self.width() >= avail.width() - 16
+                    and self.height() >= avail.height() - 16):
+                self.resize(min(1100, avail.width()),
+                            min(800, avail.height()))
+            elif self.width() < 640 or self.height() < 480:
                 self.resize(1100, 800)
             self.show()
         self._sync_fs_button()
