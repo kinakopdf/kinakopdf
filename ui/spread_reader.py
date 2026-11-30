@@ -135,7 +135,6 @@ class FullscreenSpreadReader(QWidget):
         # 表示だけの白紙ページ: {実ページ番号: その直前に差し込む白紙の枚数}
         # PDF 自体は変更せず、このセッション限り有効。
         self._blank_counts: Dict[int, int] = {}
-        self._is_fullscreen = True
         # 次/前の見開きの先読みキャッシュ
         self._prefetch_cache: Dict[Tuple, Dict[str, Any]] = {}
         self._prefetch_timer = QTimer(self)
@@ -289,6 +288,21 @@ class FullscreenSpreadReader(QWidget):
         hud_layout.addWidget(self.btn_hud_dir)
         self._sync_dir_button()
 
+        # 現在の見開きのページを回転するボタン（横向きページの修正用）
+        self.btn_hud_rot_left = QPushButton("↺ 回転", self.hud_container)
+        self.btn_hud_rot_left.setToolTip("現在の見開きのページを左へ90°回転します（PDFに反映されます。元に戻す操作で戻せます）")
+        self.btn_hud_rot_left.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hud_rot_left.setStyleSheet(hud_btn_style)
+        self.btn_hud_rot_left.clicked.connect(lambda: self.rotate_current_spread(-90))
+        hud_layout.addWidget(self.btn_hud_rot_left)
+
+        self.btn_hud_rot_right = QPushButton("↻ 回転", self.hud_container)
+        self.btn_hud_rot_right.setToolTip("現在の見開きのページを右へ90°回転します（PDFに反映されます。元に戻す操作で戻せます）")
+        self.btn_hud_rot_right.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_hud_rot_right.setStyleSheet(hud_btn_style)
+        self.btn_hud_rot_right.clicked.connect(lambda: self.rotate_current_spread(90))
+        hud_layout.addWidget(self.btn_hud_rot_right)
+
         # 表示だけの白紙ページをはさむ／取り除くボタン（組を1ページ進める／戻す）
         self.btn_hud_blank_add = QPushButton("📄+ 白紙", self.hud_container)
         self.btn_hud_blank_add.setToolTip("現在の見開きの先頭に表示だけの白紙をはさみ、組を1ページ進めます（PDFは変更されません）")
@@ -313,19 +327,6 @@ class FullscreenSpreadReader(QWidget):
         hud_layout.addWidget(self.btn_hud_history)
         if history_open_callback is None:
             self.btn_hud_history.hide()
-
-        # 全画面／通常表示の切り替えボタン（[F] キーと同じ動作）
-        self.btn_hud_fs = QPushButton("🖥 全画面", self.hud_container)
-        self.btn_hud_fs.setToolTip("全画面表示と通常表示を切り替えます (F)")
-        self.btn_hud_fs.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_hud_fs.setCheckable(True)
-        self.btn_hud_fs.setChecked(True)
-        self.btn_hud_fs.setStyleSheet(
-            hud_btn_style
-            + "QPushButton:checked { background-color: #0e639c; color: #ffffff; border-color: #3794ff; }"
-        )
-        self.btn_hud_fs.clicked.connect(self.toggle_fullscreen)
-        hud_layout.addWidget(self.btn_hud_fs)
 
         self.btn_hud_edit = QPushButton("✏ マーカー・編集ツール (E)", self.hud_container)
         self.btn_hud_edit.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -857,7 +858,7 @@ class FullscreenSpreadReader(QWidget):
         if self._resumed_page is not None:
             self._show_hud(f"前回の続き（{self._resumed_page + 1}ページ）から開きました")
         else:
-            self._show_hud("右上へ移動: [✕ 閉じる] | 上端へ移動または[E]: 編集ツール | [M] マーカー | [R] 右開き | [C] 表紙 | [F] 全画面")
+            self._show_hud("右上へ移動: [✕ 閉じる] | 上端へ移動または[E]: 編集ツール | [M] マーカー | [R] 右開き | [C] 表紙")
 
     def _is_page_landscape(self, page_idx: int) -> bool:
         return SpreadLayoutEngine.is_page_landscape(self.doc, page_idx, self.fitz_lock)
@@ -964,7 +965,7 @@ class FullscreenSpreadReader(QWidget):
                 self.current_spread_idx = idx
                 break
         self._update_current_spread_cache()
-        self._show_hud()
+        self._show_hud_for_navigation()
         self.update()
 
     def _current_real_page(self) -> Optional[int]:
@@ -995,7 +996,7 @@ class FullscreenSpreadReader(QWidget):
         self._pan_offset = QPointF(0.0, 0.0)
         self._hover_screen_rect = None
         self._update_current_spread_cache()
-        self._show_hud()
+        self._show_hud_for_navigation()
         self.update()
 
     def next_spread(self):
@@ -1017,6 +1018,69 @@ class FullscreenSpreadReader(QWidget):
         self._pan_offset = QPointF(0.0, 0.0)
         self._hover_screen_rect = None
         self._update_current_spread_cache()
+
+    # ---- ページの回転（現在の見開き） ----
+
+    def rotate_current_spread(self, delta_angle: int):
+        """現在の見開きに含まれる実ページを ±90° 回転する。
+
+        横向きにスキャンされたページを見開きのまま直すための機能。
+        メインエディタとつながっている場合は RotatePagesCommand として
+        メイン側の履歴に積むため、見開き側の「元に戻す」でも戻せる。
+        単独起動（フォルダ一括読み込み）の場合はその場で回転を反映する。
+        回転で縦横が入れ替わると見開きの組み直しが要るため、先読みを
+        破棄してアンカーページ基準で組み直す。
+        """
+        if self.doc is None or not self.spreads:
+            return
+        idx = max(0, min(self.current_spread_idx, len(self.spreads) - 1))
+        page_indices = list(self.spreads[idx].page_indices)
+        if not page_indices:
+            self._show_hud("回転できるページがありません")
+            return
+        self._cancel_active_drawing()
+        lock = self.fitz_lock
+        rotations = []
+        try:
+            if lock is not None:
+                lock.acquire()
+            for page_idx in page_indices:
+                if 0 <= page_idx < len(self.doc):
+                    old_rot = self.doc[page_idx].rotation % 360
+                    new_rot = (old_rot + int(delta_angle)) % 360
+                    if old_rot != new_rot:
+                        rotations.append((page_idx, old_rot, new_rot))
+        finally:
+            if lock is not None:
+                lock.release()
+        if not rotations:
+            return
+
+        if self.viewer is not None and getattr(self.viewer, "current_pdf", None) is self.doc:
+            from core.commands import RotatePagesCommand
+
+            cmd = RotatePagesCommand(rotations)
+            cmd.redo(self.viewer)
+            self.viewer.history.push(cmd)
+        else:
+            try:
+                if lock is not None:
+                    lock.acquire()
+                for page_idx, _old, new_rot in rotations:
+                    self.doc[page_idx].set_rotation(new_rot)
+            finally:
+                if lock is not None:
+                    lock.release()
+            for page_idx, _old, _new in rotations:
+                self._sync_main_viewer_after_edit(page_idx)
+
+        self._has_edited = True
+        self._last_edited_page_idx = rotations[0][0]
+        self._invalidate_prefetch()
+        self._rebuild_spreads_keep_page(rotations[0][0])
+        pages_text = "・".join(f"{p + 1}" for p, _o, _n in rotations)
+        self._show_hud(f"↻ {pages_text}ページを回転しました")
+        self.update()
 
     # ---- 表示だけの白紙ページ（組を1ページ進める／戻す） ----
 
@@ -1127,31 +1191,10 @@ class FullscreenSpreadReader(QWidget):
         self._show_hud(f"表紙モード(C): {'[表紙単ページ]' if self.cover_single else '[1P目から見開き]'}")
         self.update()
 
-    # ---- 全画面／通常表示 ----
-
-    def _sync_fs_button(self):
-        if getattr(self, "btn_hud_fs", None) is not None:
-            self.btn_hud_fs.blockSignals(True)
-            self.btn_hud_fs.setChecked(self._is_fullscreen)
-            self.btn_hud_fs.blockSignals(False)
-
-    def set_fullscreen(self, on: bool):
-        on = bool(on)
-        if on == self._is_fullscreen:
-            self._sync_fs_button()
-            return
-        self._is_fullscreen = on
-        if on:
-            self.showFullScreen()
-        else:
-            self.showNormal()
-            if self.width() < 480 or self.height() < 360:
-                self.resize(1100, 800)
-        self._sync_fs_button()
-        self._show_hud("🖥 全画面表示" if on else "🖥 通常表示（Fで全画面に戻ります）")
-
-    def toggle_fullscreen(self):
-        self.set_fullscreen(not self._is_fullscreen)
+    # ---- 表示モード ----
+    # 見開きリーダーは全画面専用（MIWA 2026-11-30 の決定）。
+    # 通常表示へ切り替えるボタンやキーは置かない。終わるときは
+    # 閉じる（✕ボタン／Esc／F5）でメイン画面に戻る。
 
     # ---- ページスライダー／ページ番号入力 ----
 
@@ -1246,6 +1289,37 @@ class FullscreenSpreadReader(QWidget):
             return
         if self.history_open_callback is not None:
             self.history_open_callback(path)
+
+    def _cursor_near_hud(self) -> bool:
+        """マウスが画面の下の方（HUDバーの出る場所）にあるか。"""
+        try:
+            pos = self.mapFromGlobal(self.cursor().pos())
+        except Exception:
+            return False
+        if not (0 <= pos.x() <= self.width() and 0 <= pos.y() <= self.height()):
+            return False
+        if self.hud_container.isVisible() and self.hud_container.geometry().adjusted(
+                -16, -16, 16, 16).contains(pos):
+            return True
+        return pos.y() >= self.height() - 120
+
+    def _show_hud_for_navigation(self):
+        """ページ移動時のHUD表示。
+
+        マウス操作のたびにバーが出ると読書の邪魔になるため、バーが
+        すでに出ているときか、マウスが下の方にあるときだけ更新する。
+        それ以外のページ移動では出さない（ページ番号は下端へマウスを
+        持っていけば見られる）。
+        """
+        hud_visible = (
+            hasattr(self, "hud_opacity")
+            and self.hud_container.isVisible()
+            and self.hud_opacity.opacity() > 0.05
+        )
+        from_keyboard = getattr(self, "_nav_from_keyboard", False)
+        self._nav_from_keyboard = False
+        if hud_visible or from_keyboard or self._cursor_near_hud():
+            self._show_hud()
 
     def _show_hud(self, extra_text=""):
         if not self.spreads or not hasattr(self, "hud_label"):
@@ -2274,7 +2348,11 @@ class FullscreenSpreadReader(QWidget):
         if not self._toolbar_pinned and self.mode == "view":
             self.close_hide_timer.start()
 
-        self._show_hud()
+        # HUDバーは、マウスを画面の下の方へ持ってきたときだけ出す。
+        # 以前はマウスを動かすたびに出て、消えるタイマーも伸び続けたため
+        # ずっと出っぱなしで読書の邪魔になっていた。
+        if pos.y() >= self.height() - 120:
+            self._show_hud()
 
         if self._panning:
             delta = pos - self._pan_start_pt
@@ -2545,6 +2623,14 @@ class FullscreenSpreadReader(QWidget):
     def keyPressEvent(self, event: QKeyEvent):
         key = event.key()
         mods = event.modifiers()
+        # キーボードでページ移動したときはページ番号（HUD）を出してよい
+        if key in (
+            Qt.Key.Key_Right, Qt.Key.Key_Left, Qt.Key.Key_Down, Qt.Key.Key_Up,
+            Qt.Key.Key_PageDown, Qt.Key.Key_PageUp, Qt.Key.Key_Space,
+            Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Backspace,
+            Qt.Key.Key_Home, Qt.Key.Key_End,
+        ):
+            self._nav_from_keyboard = True
 
         if key == Qt.Key.Key_Space and (self._zoom > 1.01 or self.mode != "view"):
             if not event.isAutoRepeat():
@@ -2584,13 +2670,7 @@ class FullscreenSpreadReader(QWidget):
             if key == Qt.Key.Key_Escape and self._zoom > 1.01:
                 self.reset_zoom()
                 return
-            if key == Qt.Key.Key_Escape and self._is_fullscreen:
-                # 全画面のときは Esc で全画面を抜ける（リーダーは閉じない）
-                self.set_fullscreen(False)
-                return
             self.close()
-        elif key == Qt.Key.Key_F and not (mods & Qt.KeyboardModifier.ControlModifier):
-            self.toggle_fullscreen()
         elif key == Qt.Key.Key_E:
             self._toggle_toolbar_pinned()
         elif key == Qt.Key.Key_G:
