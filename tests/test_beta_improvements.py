@@ -3,8 +3,8 @@
 
 - ページ並び替えへの「逆順にする」追加：全ページが逆順になり、
   Undo で戻ること。
-- 取り込み元のファイル名の右に「新規ウインドウで開く」追加：
-  取り込み元を読み込むとボタンが有効になり、押すと取り込み元の
+- サブPDFのファイル名の右に「新規ウインドウで開く」追加：
+  サブPDFを読み込むとボタンが有効になり、押すとサブPDFの
   パスで新規ウインドウが開くこと。
 """
 import sys
@@ -121,6 +121,48 @@ class TestSubNewWindowButton(_WindowTestBase):
                 self.window, "spawn_new_window") as spawn:
             pm.btn_open_sub_new_window.click()
             spawn.assert_called_once_with(sub_path)
+
+
+class TestPageManagerFullscreenButtons(_WindowTestBase):
+    """ページ管理の全画面まわり: ボタンの役割が重ならないこと。
+
+    全画面のあいだは「全画面をやめる」と役割が重なる「ドックに戻す」を
+    隠す（MIWA 2026-11-30 の実機フィードバックへの対応）。
+    """
+
+    def test_redock_button_visibility_follows_state(self):
+        path = self._write_pdf("main.pdf", ["P1"])
+        self._open(path)
+        pm = self.window.page_manager
+
+        self.assertEqual(pm.btn_redock.text(), "↩ ドックに戻す")
+        # ドック内では出ない
+        self.assertFalse(pm.btn_redock.isVisibleTo(pm))
+
+        # 切り離すと出る
+        pm.setFloating(True)
+        self._app.processEvents()
+        self.assertTrue(pm.btn_redock.isVisibleTo(pm))
+
+        # 全画面にすると隠れる（「全画面をやめる」と役割が重なるため）
+        pm.toggle_fullscreen()
+        self._app.processEvents()
+        self.assertTrue(pm.isFullScreen())
+        self.assertFalse(pm.btn_redock.isVisibleTo(pm))
+        self.assertEqual(pm.btn_fullscreen.text(), "全画面をやめる")
+
+        # 全画面をやめると、また出る
+        pm.toggle_fullscreen()
+        self._app.processEvents()
+        self.assertFalse(pm.isFullScreen())
+        self.assertTrue(pm.btn_redock.isVisibleTo(pm))
+        self.assertEqual(pm.btn_fullscreen.text(), "全画面")
+
+        # ドックに戻すと隠れる
+        pm.return_to_dock()
+        self._app.processEvents()
+        self.assertFalse(pm.isFloating())
+        self.assertFalse(pm.btn_redock.isVisibleTo(pm))
 
 
 if __name__ == "__main__":

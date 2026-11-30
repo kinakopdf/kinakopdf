@@ -16,6 +16,7 @@ from PyQt6.QtCore import (
     QRectF,
     QRunnable,
     QSize,
+    QSettings,
     Qt,
     QThreadPool,
     QTimer,
@@ -43,6 +44,7 @@ from PyQt6.QtWidgets import (
     QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QVBoxLayout,
     QWidget,
@@ -106,13 +108,53 @@ class BasePageListWidget(QListWidget):
         super().__init__(parent)
         self.doc_provider = doc_provider
         self.annot_provider = annot_provider
+        self.zoom_callback = None
 
         self.setViewMode(QListWidget.ViewMode.IconMode)
         self.setIconSize(QSize(95, 130))
+        # マスの大きさをアイコンに合わせて明示する。自動任せだと拡大時に
+        # サムネイル実画像の大きさでマスが決まってしまい、隣同士が重なって
+        # 表示が崩れる（全画面で拡大したときに特に目立つ）。
+        self.setGridSize(QSize(95 + 14, 130 + 30))
         self.setResizeMode(QListWidget.ResizeMode.Adjust)
         self.setMovement(QListWidget.Movement.Static)
         self.setSpacing(6)
         self.setDragEnabled(True)
+        # 選択中のページが一目で分かるよう、はっきりした色にする
+        self.setStyleSheet(
+            "QListWidget::item:selected { "
+            "background: #ffab40; border: 2px solid #e65100; color: black; }"
+            "QListWidget::item:selected:!active { "
+            "background: #ffab40; border: 2px solid #e65100; color: black; }")
+
+    # 通常ホイール1ノッチで動かす量(px)。拡大するほどマスが大きくなり、
+    # 標準のスクロールでは1ノッチで何百pxも飛んでしまうため、倍率に
+    # かかわらず一定の小さな量にして、ゆっくり動くようにする。
+    WHEEL_SCROLL_PX_PER_NOTCH = 72
+
+    def wheelEvent(self, event):
+        # Ctrl+ホイールでサムネイルの拡大・縮小（通常のホイールは一覧のスクロール）
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if self.zoom_callback is not None:
+                steps = 1 if event.angleDelta().y() > 0 else -1
+                self.zoom_callback(steps)
+            event.accept()
+            return
+        # 通常のスクロールは、ゆるやかな量で自前で動かす
+        pixel_delta = event.pixelDelta().y()
+        if pixel_delta:
+            pixels = pixel_delta
+        else:
+            angle = event.angleDelta().y()
+            if not angle:
+                super().wheelEvent(event)
+                return
+            pixels = int(round(angle / 120.0 * self.WHEEL_SCROLL_PX_PER_NOTCH))
+            if pixels == 0:
+                pixels = 1 if angle > 0 else -1
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.value() - pixels)
+        event.accept()
 
     def startDrag(self, supportedActions):
         doc = self.doc_provider()
@@ -506,6 +548,7 @@ class PageManager(QDockWidget):
         self.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable
             | QDockWidget.DockWidgetFeature.DockWidgetClosable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
         )
 
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -514,7 +557,52 @@ class PageManager(QDockWidget):
         top_layout = QVBoxLayout(top_widget)
         top_layout.setContentsMargins(4, 4, 4, 4)
 
+        tools_row = QHBoxLayout()
+        self.lbl_expand_hint = QLabel("タイトルバーのWクリックで拡大表示")
+        self.lbl_expand_hint.setStyleSheet("color: gray; font-size: 11px;")
+        self.lbl_expand_hint.setToolTip(
+            "上の「ページ管理・D&D取り込み」というタイトルバーを"
+            "ダブルクリックすると、大きなウインドウとして切り離せます。"
+            "「全画面」ボタンで全画面表示、「ドックに戻す」ボタンで元の場所に戻ります。"
+            "もう一度ダブルクリックすると元の場所に戻ります")
+        self.lbl_expand_hint.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        tools_row.addWidget(self.lbl_expand_hint)
+        self.btn_fullscreen = QPushButton("全画面")
+        self.btn_fullscreen.setToolTip(
+            "ページ管理のウインドウを全画面で表示します"
+            "（もう一度押すと、元の表示に戻ります）")
+        self.btn_fullscreen.clicked.connect(self.toggle_fullscreen)
+        tools_row.addWidget(self.btn_fullscreen)
+        self.btn_redock = QPushButton("↩ ドックに戻す")
+        self.btn_redock.setToolTip(
+            "ページ管理を元のドック位置に戻します（最大化も解除します）")
+        self.btn_redock.clicked.connect(self.return_to_dock)
+        self.btn_redock.setVisible(False)
+        tools_row.addWidget(self.btn_redock)
+        tools_row.addStretch(1)
+        self.btn_zoom_out = QPushButton("－")
+        self.btn_zoom_out.setToolTip("サムネイルを小さくします")
+        self.btn_zoom_out.clicked.connect(lambda: self.zoom_thumbnails(-1))
+        self.btn_zoom_reset = QPushButton("標準")
+        self.btn_zoom_reset.setToolTip("サムネイルの大きさを標準に戻します")
+        self.btn_zoom_reset.clicked.connect(self.reset_thumb_zoom)
+        self.btn_zoom_in = QPushButton("＋")
+        self.btn_zoom_in.setToolTip(
+            "サムネイルを大きくします（一覧の上で Ctrl+ホイールでも変えられます）")
+        self.btn_zoom_in.clicked.connect(lambda: self.zoom_thumbnails(1))
+        tools_row.addWidget(self.btn_zoom_out)
+        tools_row.addWidget(self.btn_zoom_reset)
+        tools_row.addWidget(self.btn_zoom_in)
+        # 道具の行のボタンは、パネルを小さくするときの邪魔にならないよう最小幅を下げる
+        for _tb in (self.btn_fullscreen, self.btn_redock,
+                    self.btn_zoom_out, self.btn_zoom_reset, self.btn_zoom_in):
+            _tb.setMinimumSize(QSize(24, 24))
+        top_layout.addLayout(tools_row)
+
         lbl_main = QLabel("📄 編集中のPDF（ドラッグまたはボタンで並び替え）")
+        lbl_main.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         lbl_main.setStyleSheet("font-weight: bold;")
         top_layout.addWidget(lbl_main)
 
@@ -537,6 +625,7 @@ class PageManager(QDockWidget):
         self.btn_move_down.clicked.connect(lambda: self.move_selected_pages(1))
         move_buttons.addWidget(self.btn_move_up)
         move_buttons.addWidget(self.btn_move_down)
+        move_buttons.addStretch(1)
         top_layout.addLayout(move_buttons)
 
         reverse_buttons = QHBoxLayout()
@@ -545,6 +634,7 @@ class PageManager(QDockWidget):
             "全ページの並びを逆順にします（元に戻す操作で戻せます）")
         self.btn_reverse.clicked.connect(self.reverse_all_pages)
         reverse_buttons.addWidget(self.btn_reverse)
+        reverse_buttons.addStretch(1)
         top_layout.addLayout(reverse_buttons)
 
         rot_buttons = QHBoxLayout()
@@ -554,6 +644,7 @@ class PageManager(QDockWidget):
         self.btn_rot_right.clicked.connect(lambda: self.rotate_selected_main_pages(90))
         rot_buttons.addWidget(self.btn_rot_left)
         rot_buttons.addWidget(self.btn_rot_right)
+        rot_buttons.addStretch(1)
         top_layout.addLayout(rot_buttons)
 
         buttons = QHBoxLayout()
@@ -565,6 +656,7 @@ class PageManager(QDockWidget):
 
         buttons.addWidget(self.btn_insert)
         buttons.addWidget(self.btn_delete)
+        buttons.addStretch(1)
         top_layout.addLayout(buttons)
 
         extract_buttons = QHBoxLayout()
@@ -574,23 +666,32 @@ class PageManager(QDockWidget):
         )
         self.btn_extract.clicked.connect(self.extract_selected_pages)
         extract_buttons.addWidget(self.btn_extract)
+        extract_buttons.addStretch(1)
         top_layout.addLayout(extract_buttons)
 
         bottom_widget = QWidget()
+        bottom_widget.setMinimumHeight(46)
         bottom_layout = QVBoxLayout(bottom_widget)
         bottom_layout.setContentsMargins(4, 8, 4, 4)
 
         sub_title_row = QHBoxLayout()
-        self.lbl_sub = QLabel("📥 取り込み元PDF（ドラッグして上へ挿入）")
+        self.lbl_sub = QLabel("📥 サブPDF（ドラッグして上へ挿入）")
+        self.lbl_sub.setSizePolicy(
+            QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.lbl_sub.setStyleSheet("font-weight: bold;")
         sub_title_row.addWidget(self.lbl_sub)
         self.btn_open_sub_new_window = QPushButton("🗔 新規ウインドウで開く")
         self.btn_open_sub_new_window.setToolTip(
-            "取り込み元のPDFを、別のウインドウで開きます")
+            "サブPDFを、別のウインドウで開きます")
         self.btn_open_sub_new_window.clicked.connect(
             self.open_sub_in_new_window)
         self.btn_open_sub_new_window.setEnabled(False)
         sub_title_row.addWidget(self.btn_open_sub_new_window)
+        self.btn_sub_collapse = QPushButton("▼ たたむ")
+        self.btn_sub_collapse.setToolTip(
+            "サブPDFの欄をたたんで、編集中のPDFの欄を広くします")
+        self.btn_sub_collapse.clicked.connect(self.toggle_sub_collapsed)
+        sub_title_row.addWidget(self.btn_sub_collapse)
         sub_title_row.addStretch(1)
         bottom_layout.addLayout(sub_title_row)
 
@@ -598,7 +699,10 @@ class PageManager(QDockWidget):
             doc_provider=lambda: self.sub_pdf,
         )
         self.sub_list_widget.fileDroppedToSub.connect(self.load_sub_pdf_from_path)
-        bottom_layout.addWidget(self.sub_list_widget)
+        self.sub_body = QWidget()
+        sub_body_layout = QVBoxLayout(self.sub_body)
+        sub_body_layout.setContentsMargins(0, 0, 0, 0)
+        sub_body_layout.addWidget(self.sub_list_widget)
 
         sub_rot_buttons = QHBoxLayout()
         self.btn_sub_rot_left = QPushButton("↺ 選択ページ左回転")
@@ -607,10 +711,11 @@ class PageManager(QDockWidget):
         self.btn_sub_rot_right.clicked.connect(lambda: self.rotate_sub_pages(90))
         sub_rot_buttons.addWidget(self.btn_sub_rot_left)
         sub_rot_buttons.addWidget(self.btn_sub_rot_right)
-        bottom_layout.addLayout(sub_rot_buttons)
+        sub_rot_buttons.addStretch(1)
+        sub_body_layout.addLayout(sub_rot_buttons)
 
         sub_buttons = QHBoxLayout()
-        self.btn_open_sub = QPushButton("📂 取り込み元を開く")
+        self.btn_open_sub = QPushButton("📂 サブPDFを開く")
         self.btn_insert_selected = QPushButton("⬆ 選択ページを挿入")
 
         self.btn_open_sub.clicked.connect(self.open_sub_pdf)
@@ -618,8 +723,23 @@ class PageManager(QDockWidget):
 
         sub_buttons.addWidget(self.btn_open_sub)
         sub_buttons.addWidget(self.btn_insert_selected)
-        bottom_layout.addLayout(sub_buttons)
+        sub_buttons.addStretch(1)
+        sub_body_layout.addLayout(sub_buttons)
+        bottom_layout.addWidget(self.sub_body)
 
+        self._splitter = splitter
+        self._splitter_sizes_open = None
+        self._sub_collapsed = False
+        self._sub_state_before_expand = None
+        self._was_docked_before_fs = False
+        self._dock_width_before_float = None
+        self._quality_timer = QTimer(self)
+        self._quality_timer.setSingleShot(True)
+        self._quality_timer.timeout.connect(
+            self._rerender_thumbnails_for_quality)
+        self._settings_timer = QTimer(self)
+        self._settings_timer.setSingleShot(True)
+        self._settings_timer.timeout.connect(self._save_thumb_scale)
         splitter.addWidget(top_widget)
         splitter.addWidget(bottom_widget)
         splitter.setSizes([450, 350])
@@ -629,6 +749,23 @@ class PageManager(QDockWidget):
 
         self.setWidget(splitter)
 
+        self.list_widget.zoom_callback = self.zoom_thumbnails
+        self.sub_list_widget.zoom_callback = self.zoom_thumbnails
+        settings = QSettings("SecureLocalPDFEditor", "SecureLocalPDFEditor")
+        try:
+            self._thumb_scale = float(
+                settings.value("page_manager/thumb_scale", 1.0))
+        except (TypeError, ValueError):
+            self._thumb_scale = 1.0
+        self._thumb_scale = min(
+            self._THUMB_SCALE_MAX, max(self._THUMB_SCALE_MIN, self._thumb_scale))
+        self._render_bucket = self._bucket_for(self._thumb_scale)
+        self.apply_thumb_scale()
+        self.topLevelChanged.connect(self._on_top_level_changed)
+        _sub_saved = settings.value("page_manager/sub_collapsed", False)
+        self.set_sub_collapsed(
+            _sub_saved in (True, 1, "true", "True", "1"), save=False)
+
     def clear_thumbnail_cache(self):
         self._main_generation_id += 1
         self._sub_generation_id += 1
@@ -636,6 +773,197 @@ class PageManager(QDockWidget):
         self._pending_sub_thumbs.clear()
         self._in_flight_main_thumbs.clear()
         self._in_flight_sub_thumbs.clear()
+
+    # --- 拡大表示とサムネイルのズーム ---
+    _THUMB_BASE_W = 95
+    _THUMB_BASE_H = 130
+    _THUMB_SCALE_MIN = 0.6
+    _THUMB_SCALE_MAX = 5.0
+
+    def _resize_expanded(self):
+        if not self.isFloating() or self.isFullScreen():
+            return
+        screen = self.main.screen() if self.main is not None else None
+        if screen is None:
+            self.resize(1000, 800)
+            return
+        avail = screen.availableGeometry()
+        w = max(700, int(avail.width() * 0.62))
+        h = max(600, int(avail.height() * 0.85))
+        self.resize(w, h)
+
+    def _sync_redock_visibility(self):
+        """「ドックに戻す」ボタンの表示を状態に合わせる。
+
+        全画面のあいだは「全画面をやめる」と役割が重なるため隠す
+        （全画面をやめれば、必要に応じてまた出る）。
+        """
+        self.btn_redock.setVisible(
+            self.isFloating() and not self.isFullScreen())
+
+    def toggle_fullscreen(self):
+        """ページ管理のウインドウを全画面表示にする／戻す。
+        ドックにあった状態から全画面にした場合は、やめるとドックに戻る。"""
+        if self.isFullScreen():
+            self.showNormal()
+            self.btn_fullscreen.setText("全画面")
+            self._sync_redock_visibility()
+            if self._was_docked_before_fs:
+                self._was_docked_before_fs = False
+                QTimer.singleShot(0, self.return_to_dock)
+        else:
+            self._was_docked_before_fs = not self.isFloating()
+            self.btn_fullscreen.setText("全画面をやめる")
+            if self.isFloating():
+                self.showFullScreen()
+                self._sync_redock_visibility()
+            else:
+                # 切り離した直後はウインドウの準備が終わってから全画面にする
+                self.setFloating(True)
+                QTimer.singleShot(0, self._enter_fullscreen)
+
+    def _enter_fullscreen(self):
+        if self.isFloating() and not self.isFullScreen():
+            self.showFullScreen()
+            self._sync_redock_visibility()
+
+    def return_to_dock(self):
+        """全画面・最大化を解除してから、元のドック位置に戻す。"""
+        if self.isFullScreen() or self.isMaximized():
+            self.showNormal()
+            self.setWindowState(
+                self.windowState()
+                & ~(Qt.WindowState.WindowMaximized
+                    | Qt.WindowState.WindowFullScreen))
+        self.btn_fullscreen.setText("全画面")
+        self.setFloating(False)
+        self._sync_redock_visibility()
+
+    def _on_top_level_changed(self, floating):
+        self._sync_redock_visibility()
+        if not floating and (self.isFullScreen() or self.isMaximized()):
+            # 最大化・全画面の状態がドックに残らないよう掃除する
+            self.showNormal()
+            self.setWindowState(
+                self.windowState()
+                & ~(Qt.WindowState.WindowMaximized
+                    | Qt.WindowState.WindowFullScreen))
+            self.btn_fullscreen.setText("全画面")
+        if floating:
+            if self._dock_width_before_float is None:
+                self._dock_width_before_float = self.width()
+            QTimer.singleShot(0, self._resize_expanded)
+            # 拡大表示中はサブPDFの欄を使わないので自動で畳む
+            self._sub_state_before_expand = self._sub_collapsed
+            if not self._sub_collapsed:
+                self.set_sub_collapsed(True, save=False)
+        elif self._sub_state_before_expand is not None:
+            restore = self._sub_state_before_expand
+            self._sub_state_before_expand = None
+            if restore != self._sub_collapsed:
+                self.set_sub_collapsed(restore, save=False)
+        if not floating and self._dock_width_before_float:
+            # ドックの幅を、切り離す前の幅に戻す
+            try:
+                self.main.resizeDocks(
+                    [self], [self._dock_width_before_float],
+                    Qt.Orientation.Horizontal)
+            except Exception:
+                logger.debug("Failed to restore dock width", exc_info=True)
+            self._dock_width_before_float = None
+
+    def zoom_thumbnails(self, steps):
+        """サムネイルの表示倍率を変える（Ctrl+ホイールとボタンから呼ばれる）。"""
+        self._thumb_scale = min(
+            self._THUMB_SCALE_MAX,
+            max(self._THUMB_SCALE_MIN, self._thumb_scale * (1.2 ** steps)),
+        )
+        self.apply_thumb_scale()
+
+    def reset_thumb_zoom(self):
+        self._thumb_scale = 1.0
+        self.apply_thumb_scale()
+
+    def apply_thumb_scale(self):
+        size = QSize(
+            round(self._THUMB_BASE_W * self._thumb_scale),
+            round(self._THUMB_BASE_H * self._thumb_scale),
+        )
+        grid = QSize(size.width() + 14, size.height() + 30)
+        for lw in (self.list_widget, self.sub_list_widget):
+            bar = lw.verticalScrollBar()
+            old_max = bar.maximum()
+            fraction = (bar.value() / old_max) if old_max > 0 else 0.0
+            lw.setIconSize(size)
+            lw.setGridSize(grid)
+            # マスの変更をその場でレイアウトへ反映する（全画面では後続の
+            # リサイズが来ないため、反映しないと重なったまま崩れて見える）
+            try:
+                lw.doItemsLayout()
+            except Exception:
+                pass
+            new_max = bar.maximum()
+            if new_max > 0 and fraction > 0.0:
+                bar.setValue(int(round(fraction * new_max)))
+        self._settings_timer.start(500)
+        # 大きく表示するときは描画の解像度も上げて、画質を保つ
+        bucket = self._bucket_for(self._thumb_scale)
+        if bucket != self._render_bucket:
+            self._render_bucket = bucket
+            self._quality_timer.start(200)
+
+    def _save_thumb_scale(self):
+        settings = QSettings("SecureLocalPDFEditor", "SecureLocalPDFEditor")
+        settings.setValue("page_manager/thumb_scale", self._thumb_scale)
+
+    @staticmethod
+    def _bucket_for(scale):
+        """表示倍率に応じた描画解像度の段階（0=標準、1=2倍、2=3倍）。"""
+        if scale > 2.4:
+            return 2
+        if scale > 1.05:
+            return 1
+        return 0
+
+    def _current_render_scale(self):
+        """サムネイル描画の解像度。ズーム時は段階的に上げて、拡大しても粗くならないようにする。"""
+        return THUMBNAIL_RENDER_SCALE * (1.0, 2.0, 3.0)[self._render_bucket]
+
+    def _rerender_thumbnails_for_quality(self):
+        """解像度の切り替えに合わせて、今あるサムネイルを作り直す（選択やスクロールはそのまま）。"""
+        if self.main.viewer.current_pdf and self.list_widget.count():
+            self._main_generation_id += 1
+            self._pending_main_thumbs.update(range(self.list_widget.count()))
+        if self.sub_pdf and self.sub_list_widget.count():
+            self._sub_generation_id += 1
+            self._pending_sub_thumbs.update(range(self.sub_list_widget.count()))
+        self._trigger_thumb_queue()
+
+    def toggle_sub_collapsed(self):
+        self._sub_state_before_expand = None
+        self.set_sub_collapsed(not self._sub_collapsed)
+
+    def set_sub_collapsed(self, collapsed, save=True):
+        """サブPDFの欄（一覧とボタン類）を畳む／開く。状態は保存される。"""
+        self._sub_collapsed = bool(collapsed)
+        self.sub_body.setVisible(not self._sub_collapsed)
+        self.btn_sub_collapse.setText(
+            "▶ ひらく" if self._sub_collapsed else "▼ たたむ")
+        sizes = self._splitter.sizes()
+        total = sum(sizes)
+        if total > 0:
+            if self._sub_collapsed:
+                if len(sizes) == 2 and sizes[1] > 60:
+                    self._splitter_sizes_open = sizes
+                self._splitter.setSizes([max(0, total - 46), 46])
+            elif self._splitter_sizes_open:
+                self._splitter.setSizes(self._splitter_sizes_open)
+            else:
+                self._splitter.setSizes([450, 350])
+        if save:
+            settings = QSettings("SecureLocalPDFEditor", "SecureLocalPDFEditor")
+            settings.setValue(
+                "page_manager/sub_collapsed", self._sub_collapsed)
 
     def move_selected_pages(self, direction):
         viewer = self.main.viewer
@@ -731,7 +1059,7 @@ class PageManager(QDockWidget):
         )
 
     def open_sub_in_new_window(self):
-        """取り込み元のPDFを新しいウインドウで開く。"""
+        """サブPDFを新しいウインドウで開く。"""
         if not self.sub_filepath:
             return
         self.main.spawn_new_window(self.sub_filepath)
@@ -964,7 +1292,7 @@ class PageManager(QDockWidget):
                         doc=self.main.viewer.current_pdf,
                         gen_id=self._main_generation_id,
                         ann_list=ann_list,
-                        thumb_scale=THUMBNAIL_RENDER_SCALE,
+                        thumb_scale=self._current_render_scale(),
                         font_family=self.main.viewer.preview_font_family,
                     )
                     task.signals.rendered.connect(self._on_thumbnail_rendered)
@@ -986,7 +1314,7 @@ class PageManager(QDockWidget):
                         doc=self.sub_pdf,
                         gen_id=self._sub_generation_id,
                         ann_list=[],
-                        thumb_scale=THUMBNAIL_RENDER_SCALE,
+                        thumb_scale=self._current_render_scale(),
                         font_family=self.main.viewer.preview_font_family,
                     )
                     task.signals.rendered.connect(self._on_thumbnail_rendered)
@@ -1126,7 +1454,7 @@ class PageManager(QDockWidget):
             if len(self.sub_pdf) == 1:
                 rows = [0]
             else:
-                self.main.statusBar().showMessage("回転したい取り込み元ページを選択してください")
+                self.main.statusBar().showMessage("回転したいサブPDFのページを選択してください")
                 return
         else:
             rows = [self.sub_list_widget.row(item) for item in selected]
@@ -1260,7 +1588,7 @@ class PageManager(QDockWidget):
     def open_sub_pdf(self):
         filepath, _ = QFileDialog.getOpenFileName(
             self,
-            "取り込み元のPDFを選択",
+            "サブPDFを選択",
             "",
             "PDF Files (*.pdf)",
         )
@@ -1280,13 +1608,13 @@ class PageManager(QDockWidget):
         self.close_sub_pdf()
         self.sub_pdf = doc
         self.sub_filepath = filepath
-        self.lbl_sub.setText(f"📥 取り込み元: {Path(filepath).name}")
+        self.lbl_sub.setText(f"📥 サブPDF: {Path(filepath).name}")
         self.btn_open_sub_new_window.setEnabled(True)
         self.refresh_sub_thumbnails()
 
     def insert_selected_sub_pages(self):
         if not self.sub_pdf:
-            QMessageBox.information(self, "案内", "先に取り込み元PDFを開いてください。")
+            QMessageBox.information(self, "案内", "先にサブPDFを開いてください。")
             return
 
         selected = self.sub_list_widget.selectedItems()
