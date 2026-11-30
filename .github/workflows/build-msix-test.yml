@@ -55,18 +55,33 @@ jobs:
           # SplashScreen は 620x300 が目安。専用絵がなければ 150x150 を流用（開発チャットで要確認）
           Copy-Item msix-test\icons\kinako_pdf_150x150.png msix-package\Assets\SplashScreen.png
           Get-ChildItem -Recurse msix-package | Select-Object FullName, Length
+      - name: Locate Windows SDK tools
+        # MakeAppx / SignTool は Windows SDK に入っているが PATH が通って
+        # いないため、SDK の bin から実ファイルの場所を特定して使う
+        # （2026-11-30 の初回実行で PATH 無しが判明したための対応）。
+        shell: pwsh
+        run: |
+          $sdkBin = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Directory |
+            Where-Object { $_.Name -match '^\d' } | Sort-Object Name -Descending |
+            Select-Object -First 1
+          if (-not $sdkBin) { throw "Windows SDK bin not found" }
+          $tools = Join-Path $sdkBin.FullName "x64"
+          "MAKEAPPX=$(Join-Path $tools 'makeappx.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SIGNTOOL=$(Join-Path $tools 'signtool.exe')" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-ChildItem $tools -Filter "*appx*"
       - name: Pack with MakeAppx
-        # MakeAppx は Windows SDK に同梱。windows-latest には入っている想定。
-        # 入っていなければ setup-msstore-cli 等の導入を検討（開発チャットで確認）。
-        run: MakeAppx pack /d msix-package /p KinakoPDF-1.0.13.0-test.msix
+        shell: pwsh
+        run: '& $env:MAKEAPPX pack /d msix-package /p KinakoPDF-1.0.13.0-test.msix'
+
       - name: Create self-signed test certificate and sign
         shell: pwsh
         run: |
           # 証明書のCNは manifest の Publisher と完全一致させること
           $cert = New-SelfSignedCertificate -Type Custom -Subject "CN=6881A3D5-22F9-415F-9C7B-817BDA93068C" -KeyUsage DigitalSignature -FriendlyName "KinakoPDF test" -CertStoreLocation "Cert:\CurrentUser\My" -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
           Export-Certificate -Cert $cert -FilePath KinakoPDF-test.cer
-          # SignTool も Windows SDK 同梱。署名時のパスワードは不要（自己署名）。
-          SignTool sign /fd SHA256 /a /f KinakoPDF-test.cer /v KinakoPDF-1.0.13.0-test.msix
+          # 署名は秘密鍵のあるストア内の証明書を指紋で指定する
+          # （.cer は公開鍵のみで署名には使えない）。
+          & $env:SIGNTOOL sign /fd SHA256 /sha1 $cert.Thumbprint /v KinakoPDF-1.0.13.0-test.msix
       - name: Upload test MSIX and certificate
         uses: actions/upload-artifact@v4
         with:
