@@ -206,9 +206,15 @@ class TestSpreadReaderExitFullscreen(unittest.TestCase):
         self.assertTrue(
             reader.windowFlags() & Qt.WindowType.WindowTitleHint)
         avail = reader.screen().availableGeometry()
-        fills = (reader.width() >= avail.width() - 16
-                 and reader.height() >= avail.height() - 16)
-        self.assertFalse(fills)
+        # 画面が十分大きい環境では、標準サイズ (1100x800) へ戻って
+        # 画面いっぱいにはならないこと。小さい画面 (offscreen の
+        # 800x600 等) では標準サイズ自体が画面いっぱいになるので除外
+        if avail.width() > 1100 + 16 and avail.height() > 800 + 16:
+            fills = (reader.width() >= avail.width() - 16
+                     and reader.height() >= avail.height() - 16)
+            self.assertFalse(fills)
+        self.assertLessEqual(
+            reader.width(), 1100 if avail.width() > 1100 else avail.width())
 
     def test_exit_after_maximize_cycle_is_not_maximized(self):
         reader = self._make_reader()

@@ -1235,26 +1235,38 @@ class FullscreenSpreadReader(QWidget):
                 | Qt.WindowType.WindowCloseButtonHint
                 | Qt.WindowType.WindowMinMaxButtonsHint)
             self.showNormal()
-            # 全画面を抜けたのに画面いっぱいのままにならないよう、
-            # 最大化状態で戻ってきた場合は最大化も解除し、画面を
-            # ほぼ覆う大きさなら一回り小さいウインドウへ戻す
-            # （MIWA 2026-11-30 の実機報告「全画面が残ったまま」対策）
-            if self.isMaximized():
-                self.setWindowState(
-                    self.windowState() & ~Qt.WindowState.WindowMaximized)
-                self.showNormal()
-            avail = (self.screen().availableGeometry()
-                     if self.screen() is not None else None)
-            if (avail is not None and self.width() >= avail.width() - 16
-                    and self.height() >= avail.height() - 16):
-                self.resize(min(1100, avail.width()),
-                            min(800, avail.height()))
-            elif self.width() < 640 or self.height() < 480:
-                self.resize(1100, 800)
+            self._normalize_windowed_size()
+            # ウインドウの状態復元が遅れて届く環境でも効くよう、
+            # イベントが落ち着いたあとにもう一度だけ大きさを整える
+            QTimer.singleShot(0, self._normalize_windowed_size)
             self.show()
         self._sync_fs_button()
         self._position_overlays()
         self._show_hud("🖥 全画面表示" if on else "🖥 通常表示（Fで全画面に戻ります）")
+
+    def _normalize_windowed_size(self):
+        """全画面を抜けたあとのウインドウの大きさを整える。
+
+        全画面を抜けたのに画面いっぱいのままにならないよう、最大化
+        状態で戻ってきた場合は最大化も解除し、画面をほぼ覆う大きさ
+        なら一回り小さいウインドウへ戻す（MIWA 2026-11-30 の実機
+        報告「全画面が残ったまま」対策）。小さすぎる場合も標準の
+        大きさへ戻す。全画面中・最大化中は何もしない。
+        """
+        if self._is_fullscreen or self.isFullScreen():
+            return
+        if self.isMaximized():
+            self.setWindowState(
+                self.windowState() & ~Qt.WindowState.WindowMaximized)
+            self.showNormal()
+        avail = (self.screen().availableGeometry()
+                 if self.screen() is not None else None)
+        if (avail is not None and self.width() >= avail.width() - 16
+                and self.height() >= avail.height() - 16):
+            self.resize(min(1100, avail.width()),
+                        min(800, avail.height()))
+        elif self.width() < 640 or self.height() < 480:
+            self.resize(1100, 800)
 
     def toggle_fullscreen(self):
         self.set_fullscreen(not self._is_fullscreen)
