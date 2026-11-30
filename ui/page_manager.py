@@ -563,18 +563,20 @@ class PageManager(QDockWidget):
         self.lbl_expand_hint.setToolTip(
             "上の「ページ管理・D&D取り込み」というタイトルバーを"
             "ダブルクリックすると、大きなウインドウとして切り離せます。"
-            "ウインドウの最大化ボタンで全画面にもできます。"
+            "「全画面」ボタンで全画面表示、「ドックに戻す」ボタンで元の場所に戻ります。"
             "もう一度ダブルクリックすると元の場所に戻ります")
         self.lbl_expand_hint.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         tools_row.addWidget(self.lbl_expand_hint)
         self.btn_fullscreen = QPushButton("全画面")
         self.btn_fullscreen.setToolTip(
-            "ページ管理のウインドウを全画面で表示します（もう一度押すと戻ります）")
+            "ページ管理のウインドウを全画面で表示します"
+            "（もう一度押すと、元の表示に戻ります）")
         self.btn_fullscreen.clicked.connect(self.toggle_fullscreen)
         tools_row.addWidget(self.btn_fullscreen)
-        self.btn_redock = QPushButton("↩ 戻す")
-        self.btn_redock.setToolTip("ページ管理を元のドック位置に戻します")
+        self.btn_redock = QPushButton("↩ ドックに戻す")
+        self.btn_redock.setToolTip(
+            "ページ管理を元のドック位置に戻します（最大化も解除します）")
         self.btn_redock.clicked.connect(self.return_to_dock)
         self.btn_redock.setVisible(False)
         tools_row.addWidget(self.btn_redock)
@@ -790,12 +792,22 @@ class PageManager(QDockWidget):
         h = max(600, int(avail.height() * 0.85))
         self.resize(w, h)
 
+    def _sync_redock_visibility(self):
+        """「ドックに戻す」ボタンの表示を状態に合わせる。
+
+        全画面のあいだは「全画面をやめる」と役割が重なるため隠す
+        （全画面をやめれば、必要に応じてまた出る）。
+        """
+        self.btn_redock.setVisible(
+            self.isFloating() and not self.isFullScreen())
+
     def toggle_fullscreen(self):
         """ページ管理のウインドウを全画面表示にする／戻す。
         ドックにあった状態から全画面にした場合は、やめるとドックに戻る。"""
         if self.isFullScreen():
             self.showNormal()
             self.btn_fullscreen.setText("全画面")
+            self._sync_redock_visibility()
             if self._was_docked_before_fs:
                 self._was_docked_before_fs = False
                 QTimer.singleShot(0, self.return_to_dock)
@@ -804,6 +816,7 @@ class PageManager(QDockWidget):
             self.btn_fullscreen.setText("全画面をやめる")
             if self.isFloating():
                 self.showFullScreen()
+                self._sync_redock_visibility()
             else:
                 # 切り離した直後はウインドウの準備が終わってから全画面にする
                 self.setFloating(True)
@@ -812,6 +825,7 @@ class PageManager(QDockWidget):
     def _enter_fullscreen(self):
         if self.isFloating() and not self.isFullScreen():
             self.showFullScreen()
+            self._sync_redock_visibility()
 
     def return_to_dock(self):
         """全画面・最大化を解除してから、元のドック位置に戻す。"""
@@ -823,9 +837,10 @@ class PageManager(QDockWidget):
                     | Qt.WindowState.WindowFullScreen))
         self.btn_fullscreen.setText("全画面")
         self.setFloating(False)
+        self._sync_redock_visibility()
 
     def _on_top_level_changed(self, floating):
-        self.btn_redock.setVisible(floating)
+        self._sync_redock_visibility()
         if not floating and (self.isFullScreen() or self.isMaximized()):
             # 最大化・全画面の状態がドックに残らないよう掃除する
             self.showNormal()
