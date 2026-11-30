@@ -43,6 +43,10 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path msix-package\KinakoPDF
           Copy-Item -Recurse dist\KinakoPDF\* msix-package\KinakoPDF\
+          # ライセンス文と第三者表示を同梱する（AGPL/GPLの配布条件対応。
+          # 2026-12-01 の確認でMSIX内に未収録と分かったための追加）
+          Copy-Item LICENSE msix-package\KinakoPDF\
+          Copy-Item THIRD_PARTY_NOTICES.md msix-package\KinakoPDF\
           Copy-Item msix-store\AppxManifest.xml msix-package\AppxManifest.xml
           New-Item -ItemType Directory -Force -Path msix-package\Assets
           # アイコン対応表（~/workspace/microsoft-store/icons/ の完成品）
