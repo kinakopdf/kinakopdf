@@ -451,7 +451,9 @@ class TestReaderNavigationUi(_ReaderTestBase):
 
         reader = self._make_reader([(595, 842)] * 4, cover_single=False)
         self.assertTrue(reader._is_fullscreen)
-        self.assertTrue(reader.btn_hud_fs.isChecked())
+        # 全画面中はボタンが「通常表示」と表示される（押すと戻る）
+        self.assertEqual(reader.btn_hud_fs.text(), "🖥 通常表示")
+        self.assertFalse(reader.btn_hud_fs.isCheckable())
 
         def key(k):
             ev = QKeyEvent(
@@ -462,7 +464,8 @@ class TestReaderNavigationUi(_ReaderTestBase):
         # 全画面中の Esc は全画面を抜けるだけで、リーダーは閉じない
         key(Qt.Key.Key_Escape)
         self.assertFalse(reader._is_fullscreen)
-        self.assertFalse(reader.btn_hud_fs.isChecked())
+        # 全画面を抜けたらボタンは「全画面」に変わる（押されたままに見えない）
+        self.assertEqual(reader.btn_hud_fs.text(), "🖥 全画面")
         self.assertTrue(reader.isVisible())
         # F で全画面に戻る
         key(Qt.Key.Key_F)

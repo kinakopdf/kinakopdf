@@ -330,15 +330,13 @@ class FullscreenSpreadReader(QWidget):
             self.btn_hud_history.hide()
 
         # 全画面／通常表示の切り替えボタン（[F] キーと同じ動作）
-        self.btn_hud_fs = QPushButton("🖥 全画面", self.hud_container)
+        # 状態は「押されたままの色」ではなくボタンの文字で示す
+        # （チェック式だと、全画面をやめたのにボタンが押されたままに
+        # 見えることがあったため。MIWA 2026-11-30 の実機報告）
+        self.btn_hud_fs = QPushButton("🖥 通常表示", self.hud_container)
         self.btn_hud_fs.setToolTip("全画面表示と通常表示を切り替えます (F)")
         self.btn_hud_fs.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_hud_fs.setCheckable(True)
-        self.btn_hud_fs.setChecked(True)
-        self.btn_hud_fs.setStyleSheet(
-            hud_btn_style
-            + "QPushButton:checked { background-color: #0e639c; color: #ffffff; border-color: #3794ff; }"
-        )
+        self.btn_hud_fs.setStyleSheet(hud_btn_style)
         self.btn_hud_fs.clicked.connect(self.toggle_fullscreen)
         hud_layout.addWidget(self.btn_hud_fs)
 
@@ -1208,10 +1206,14 @@ class FullscreenSpreadReader(QWidget):
     # ---- 全画面／通常表示 ----
 
     def _sync_fs_button(self):
-        if getattr(self, "btn_hud_fs", None) is not None:
-            self.btn_hud_fs.blockSignals(True)
-            self.btn_hud_fs.setChecked(self._is_fullscreen)
-            self.btn_hud_fs.blockSignals(False)
+        """全画面ボタンの文字を現在の状態に合わせる。
+
+        全画面のときは「通常表示」（押すと通常表示に戻る）、
+        通常表示のときは「全画面」（押すと全画面になる）。
+        """
+        btn = getattr(self, "btn_hud_fs", None)
+        if btn is not None:
+            btn.setText("🖥 通常表示" if self._is_fullscreen else "🖥 全画面")
 
     def set_fullscreen(self, on: bool):
         on = bool(on)
