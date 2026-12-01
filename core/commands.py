@@ -778,6 +778,9 @@ class MergeTwoPagesCommand(BaseCommand):
         super().__init__()
         if first_idx == second_idx:
             raise ValueError("結合する2ページに同じページが指定されています")
+        for idx in (first_idx, second_idx):
+            if not (0 <= idx < len(doc)):
+                raise ValueError(f"ページ番号が範囲外です: {idx}")
         self.first_idx, self.second_idx = sorted((first_idx, second_idx))
         self.keep_originals = bool(keep_originals)
         self.prev_page_idx = prev_page_idx
