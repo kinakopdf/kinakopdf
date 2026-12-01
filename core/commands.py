@@ -761,6 +761,336 @@ class InsertPagesCommand(BaseCommand):
         viewer.notify_pages_updated(None)
 
 
+class MergeTwoPagesCommand(BaseCommand):
+    """2ページを1ページに結合するコマンド（FAXで2枚に分かれた書類用）。
+
+    merged_doc は結合済みの1ページだけを持つ文書
+    （PDFDocumentManager.build_merged_two_pages_doc の結果）。
+    元の2ページは backup_doc に退避し、Undo で元の2ページに戻す。
+    結合側ページの注釈は merged_doc へ焼き込み済みの前提で、viewer 側の
+    注釈は結合時に破棄する（ReplacePagesContentCommand と同じ規約）。
+    結合位置は若い方のページ位置（first_idx）になる。
+    """
+
+    def __init__(self, doc, first_idx, second_idx, merged_doc,
+                 page_annotations, prev_page_idx, take_ownership=False,
+                 keep_originals=False):
+        super().__init__()
+        if first_idx == second_idx:
+            raise ValueError("結合する2ページに同じページが指定されています")
+        self.first_idx, self.second_idx = sorted((first_idx, second_idx))
+        self.keep_originals = bool(keep_originals)
+        self.prev_page_idx = prev_page_idx
+        self.backup_doc = fitz.open()
+        self.saved_annots = {}
+
+        with FITZ_LOCK:
+            for pos, idx in enumerate((self.first_idx, self.second_idx)):
+                self.backup_doc.insert_pdf(doc, from_page=idx, to_page=idx)
+                if page_annotations.get(idx):
+                    self.saved_annots[idx] = copy.deepcopy(page_annotations[idx])
+
+            if take_ownership:
+                self.merged_doc = merged_doc
+            else:
+                self.merged_doc = fitz.open()
+                self.merged_doc.insert_pdf(merged_doc)
+
+    def dispose(self):
+        for attr in ("backup_doc", "merged_doc"):
+            d = getattr(self, attr, None)
+            if d is not None:
+                try:
+                    with FITZ_LOCK:
+                        d.close()
+                except Exception:
+                    logger.debug("Failed to close merge doc on dispose", exc_info=True)
+                setattr(self, attr, None)
+
+    def redo(self, viewer):
+        viewer.clear_calc_selection()
+        doc = viewer.current_pdf
+        if doc is None:
+            logger.debug("MergeTwoPagesCommand.redo: no document; no-op")
+            return
+        i, j = self.first_idx, self.second_idx
+        if not (0 <= i < len(doc) and 0 <= j < len(doc)):
+            logger.debug("MergeTwoPagesCommand.redo: page indices out of range; no-op")
+            return
+
+        with FITZ_LOCK:
+            doc.insert_pdf(self.merged_doc, start_at=i)
+            if not self.keep_originals:
+                # 挿入で元ページは i+1 と j+1 にずれる。後ろから消す。
+                doc.delete_page(j + 1)
+                doc.delete_page(i + 1)
+
+        if self.keep_originals:
+            # 元ページを残す場合: 結合ページを i に挿入するだけ。
+            # i 以降の注釈は1つ後ろへずれる（元ページの注釈もそのまま残る）。
+            new_annots = {}
+            for old_idx, anns in viewer.page_annotations.items():
+                if not anns:
+                    continue
+                new_idx = old_idx if old_idx < i else old_idx + 1
+                new_annots[new_idx] = anns
+            viewer.page_annotations = new_annots
+        else:
+            # 注釈の付け替え: 結合した2ページ分は破棄（焼き込み済み）。
+            # i より前は不変、i と j の間は「挿入+1」と「手前の削除-1」で相殺され不変、
+            # j より後ろは1つ前に詰まる。
+            new_annots = {}
+            for old_idx, anns in viewer.page_annotations.items():
+                if old_idx in (i, j) or not anns:
+                    continue
+                if old_idx < i:
+                    new_idx = old_idx
+                elif old_idx < j:
+                    new_idx = old_idx
+                else:
+                    new_idx = old_idx - 1
+                new_annots[new_idx] = anns
+            viewer.page_annotations = new_annots
+
+        viewer.load_pdf(doc, i, fit_view=True)
+        viewer.notify_pages_updated(None)
+
+    def undo(self, viewer):
+        viewer.clear_calc_selection()
+        doc = viewer.current_pdf
+        if doc is None:
+            logger.debug("MergeTwoPagesCommand.undo: no document; no-op")
+            return
+        i, j = self.first_idx, self.second_idx
+
+        if self.keep_originals:
+            # 結合ページ（位置 i）を消すだけ。元ページは最初から残っている。
+            with FITZ_LOCK:
+                if 0 <= i < len(doc):
+                    doc.delete_page(i)
+            new_annots = {}
+            for cur_idx, anns in viewer.page_annotations.items():
+                if cur_idx == i or not anns:
+                    continue
+                old_idx = cur_idx if cur_idx < i else cur_idx - 1
+                new_annots[old_idx] = anns
+            viewer.page_annotations = new_annots
+            target = _clamp_page_idx(viewer, self.prev_page_idx)
+            viewer.load_pdf(doc, target if target is not None else i, fit_view=True)
+            viewer.notify_pages_updated(None)
+            return
+
+        with FITZ_LOCK:
+            if 0 <= i < len(doc):
+                doc.delete_page(i)
+            doc.insert_pdf(self.backup_doc, from_page=0, to_page=0, start_at=i)
+            doc.insert_pdf(self.backup_doc, from_page=1, to_page=1, start_at=j)
+
+        # 注釈の付け替え（redo の逆変換）。結合ページ（位置 i）の注釈は
+        # 焼き込み済み前提のため元々存在しないが、防御的に破棄する。
+        new_annots = {}
+        for cur_idx, anns in viewer.page_annotations.items():
+            if cur_idx == i or not anns:
+                continue
+            if cur_idx < i:
+                old_idx = cur_idx
+            elif cur_idx < j:
+                old_idx = cur_idx
+            else:
+                old_idx = cur_idx + 1
+            new_annots[old_idx] = anns
+        for idx, anns in self.saved_annots.items():
+            new_annots[idx] = copy.deepcopy(anns)
+        viewer.page_annotations = new_annots
+
+        target = _clamp_page_idx(viewer, self.prev_page_idx)
+        viewer.load_pdf(doc, target if target is not None else i, fit_view=True)
+        viewer.notify_pages_updated(None)
+
+
+class PerspectiveCorrectPageCommand(BaseCommand):
+    """台形補正で1ページを補正済み画像ページに差し替えるコマンド。
+
+    corrected_doc は補正済みの1ページだけを持つ文書
+    （core.photo_to_pdf.build_corrected_image_page_doc の結果）。
+    元ページは backup_doc に退避し、Undo で元に戻す。
+    補正結果には元の注釈が焼き込み済みの前提で、viewer 側の注釈は
+    差し替え時に破棄し、Undo で復元する（MergeTwoPagesCommand と同じ
+    規約。ReplacePagesContentCommand と違い、補正でページの形が変わる
+    ため注釈を画面上に残すことはしない）。
+    ページ数は変わらないため、他のページの注釈には影響しない。
+    """
+
+    def __init__(self, doc, page_idx, corrected_doc,
+                 page_annotations, prev_page_idx, take_ownership=False):
+        super().__init__()
+        self.page_idx = int(page_idx)
+        self.prev_page_idx = prev_page_idx
+        self.backup_doc = fitz.open()
+        self.saved_annots = []
+
+        with FITZ_LOCK:
+            self.backup_doc.insert_pdf(
+                doc, from_page=self.page_idx, to_page=self.page_idx)
+            annots = (page_annotations or {}).get(self.page_idx)
+            if annots:
+                self.saved_annots = copy.deepcopy(annots)
+
+            if take_ownership:
+                self.corrected_doc = corrected_doc
+            else:
+                self.corrected_doc = fitz.open()
+                self.corrected_doc.insert_pdf(corrected_doc)
+
+    def dispose(self):
+        for attr in ("backup_doc", "corrected_doc"):
+            d = getattr(self, attr, None)
+            if d is not None:
+                try:
+                    with FITZ_LOCK:
+                        d.close()
+                except Exception:
+                    logger.debug(
+                        "Failed to close perspective doc on dispose",
+                        exc_info=True)
+                setattr(self, attr, None)
+
+    def _replace_with(self, viewer, src_doc):
+        doc = viewer.current_pdf
+        with FITZ_LOCK:
+            doc.insert_pdf(src_doc, from_page=0, to_page=0,
+                           start_at=self.page_idx)
+            doc.delete_page(self.page_idx + 1)
+        # 文字データが消えるため、テキストトークンのキャッシュを破棄する
+        # （ReplacePagesContentCommand と同じ扱い）。
+        if hasattr(viewer, "_pdf_tokens_cache"):
+            viewer._pdf_tokens_cache.clear()
+        viewer._cached_pdf_tokens = []
+        viewer._cached_tokens_key = None
+
+    def _refresh(self, viewer):
+        _set_current_page_safe(viewer, self.prev_page_idx)
+        viewer.render_page(fit_view=True, rebuild_base=True)
+        viewer.pageSelectionChanged.emit(viewer.current_page_idx)
+        viewer.notify_pages_updated([self.page_idx])
+
+    def redo(self, viewer):
+        viewer.clear_calc_selection()
+        doc = viewer.current_pdf
+        if doc is None or not (0 <= self.page_idx < len(doc)):
+            logger.debug(
+                "PerspectiveCorrectPageCommand.redo: no doc/page; no-op")
+            return
+        self._replace_with(viewer, self.corrected_doc)
+        # 注釈は補正結果に焼き込み済みのため、画面上の注釈は破棄する
+        viewer.page_annotations.pop(self.page_idx, None)
+        self._refresh(viewer)
+
+    def undo(self, viewer):
+        viewer.clear_calc_selection()
+        doc = viewer.current_pdf
+        if doc is None or not (0 <= self.page_idx < len(doc)):
+            logger.debug(
+                "PerspectiveCorrectPageCommand.undo: no doc/page; no-op")
+            return
+        self._replace_with(viewer, self.backup_doc)
+        _set_page_annotations_verbatim(
+            viewer, self.page_idx, self.saved_annots)
+        self._refresh(viewer)
+
+
+class DeskewPagesCommand(BaseCommand):
+    """傾き補正で複数ページを補正済みページに差し替えるコマンド。
+
+    deskewed_doc は補正済みページだけを page_indices と同じ順序で
+    持つ文書（core.deskew.build_deskewed_pages_doc の結果）。
+    元ページは backup_doc に退避し、Undo で元に戻す。
+    補正結果には元の注釈が焼き込み済みの前提で、viewer 側の注釈は
+    差し替え時に破棄し、Undo で復元する（PerspectiveCorrectPageCommand
+    と同じ規約。内容が回転するため、注釈を画面上に残すと位置がずれる）。
+    ページ数は変わらないため、他のページの注釈には影響しない。
+    """
+
+    def __init__(self, doc, page_indices, deskewed_doc,
+                 page_annotations, prev_page_idx, take_ownership=False):
+        super().__init__()
+        self.page_indices = [int(i) for i in page_indices]
+        self.prev_page_idx = prev_page_idx
+        self.backup_doc = fitz.open()
+        self.saved_annots = {}
+
+        with FITZ_LOCK:
+            for p_idx in self.page_indices:
+                self.backup_doc.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+                annots = (page_annotations or {}).get(p_idx)
+                if annots:
+                    self.saved_annots[p_idx] = copy.deepcopy(annots)
+
+            if take_ownership:
+                self.deskewed_doc = deskewed_doc
+            else:
+                self.deskewed_doc = fitz.open()
+                self.deskewed_doc.insert_pdf(deskewed_doc)
+
+    def dispose(self):
+        for attr in ("backup_doc", "deskewed_doc"):
+            d = getattr(self, attr, None)
+            if d is not None:
+                try:
+                    with FITZ_LOCK:
+                        d.close()
+                except Exception:
+                    logger.debug(
+                        "Failed to close deskew doc on dispose",
+                        exc_info=True)
+                setattr(self, attr, None)
+
+    def _replace_with(self, viewer, src_doc):
+        doc = viewer.current_pdf
+        with FITZ_LOCK:
+            for pos, p_idx in enumerate(self.page_indices):
+                if 0 <= p_idx < len(doc):
+                    doc.insert_pdf(src_doc, from_page=pos, to_page=pos,
+                                   start_at=p_idx)
+                    doc.delete_page(p_idx + 1)
+        # 文字の位置が変わるため、テキストトークンのキャッシュを破棄する
+        # （PerspectiveCorrectPageCommand と同じ扱い）。
+        if hasattr(viewer, "_pdf_tokens_cache"):
+            viewer._pdf_tokens_cache.clear()
+        viewer._cached_pdf_tokens = []
+        viewer._cached_tokens_key = None
+
+    def _refresh(self, viewer):
+        _set_current_page_safe(viewer, self.prev_page_idx)
+        viewer.render_page(fit_view=False, rebuild_base=True)
+        viewer.pageSelectionChanged.emit(viewer.current_page_idx)
+        viewer.notify_pages_updated(self.page_indices)
+
+    def redo(self, viewer):
+        viewer.clear_calc_selection()
+        doc = viewer.current_pdf
+        if doc is None:
+            logger.debug("DeskewPagesCommand.redo: no doc; no-op")
+            return
+        self._replace_with(viewer, self.deskewed_doc)
+        # 注釈は補正結果に焼き込み済みのため、画面上の注釈は破棄する
+        for p_idx in self.page_indices:
+            viewer.page_annotations.pop(p_idx, None)
+        self._refresh(viewer)
+
+    def undo(self, viewer):
+        viewer.clear_calc_selection()
+        doc = viewer.current_pdf
+        if doc is None:
+            logger.debug("DeskewPagesCommand.undo: no doc; no-op")
+            return
+        self._replace_with(viewer, self.backup_doc)
+        for p_idx in self.page_indices:
+            _set_page_annotations_verbatim(
+                viewer, p_idx, self.saved_annots.get(p_idx))
+        self._refresh(viewer)
+
+
 class HistoryManager:
     def __init__(self, max_steps=MAX_UNDO_STEPS):
         self.max_steps = max_steps

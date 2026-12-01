@@ -91,12 +91,14 @@ from ui.dialogs import TextEditDeleteDialog
 from ui.page_manager import PageManager
 from ui.toolbar_layout_dialog import DEFAULT_TITLES, ToolbarLayoutDialog
 from ui.pdf_viewer import PDFViewer
+from ui.photo_to_pdf_dialog import PhotoToPdfDialog
+from ui.receipt_split_dialog import ReceiptSplitDialog
 from ui.region_ocr_ext import DirectViewerRegionOCRController
 from ui.reader_store import ReaderStore
 from ui.spread_reader import FullscreenSpreadReader
 
 
-APP_TITLE = APP_NAME + "（OCR強化版）"
+APP_TITLE = APP_NAME + "（OCRプラス版）"
 
 
 class MainWindow(QMainWindow):
@@ -375,6 +377,23 @@ class MainWindow(QMainWindow):
         self.act_ocr = act_ocr
         self._register_movable(
             "ocr", act_ocr, "🧼 色抜き・OCR", "more", top_toolbar, "text_sep"
+        )
+
+        # OCRプラス版の追加機能（紙もの取り込み系）も「🧰 その他」にまとめる
+        act_photo_pdf = QAction("📷 写真をPDF化", self)
+        act_photo_pdf.triggered.connect(self.open_photo_to_pdf_dialog)
+        act_photo_pdf.setToolTip("写真（JPGなど）からPDFを作ります。四隅指定の台形補正もできます")
+        self.act_photo_pdf = act_photo_pdf
+        self._register_movable(
+            "photo_pdf", act_photo_pdf, "📷 写真をPDF化", "more", top_toolbar, "text_sep"
+        )
+
+        act_receipt = QAction("📑 レシート分割", self)
+        act_receipt.triggered.connect(self.open_receipt_split_dialog)
+        act_receipt.setToolTip("複合機でまとめてスキャンしたレシートを、1枚ずつのPDFに切り分けます")
+        self.act_receipt = act_receipt
+        self._register_movable(
+            "receipt_split", act_receipt, "📑 レシート分割", "more", top_toolbar, "text_sep"
         )
 
         self.act_text_data = QAction("📝 文字データ", self)
@@ -2901,6 +2920,52 @@ class MainWindow(QMainWindow):
         viewer.notify_pages_updated([page_idx])
         self.update_window_title()
         return True
+
+    # ---------------------------------------------------------------
+    # OCRプラス版の追加機能（多機能版から移植：写真PDF化・レシート分割）
+    # ---------------------------------------------------------------
+    def _plus_require_doc(self):
+        doc = self.viewer.current_pdf
+        if not doc or len(doc) == 0:
+            QMessageBox.information(self, "案内", "PDFが開かれていません。先にPDFを開いてください。")
+            return None
+        return doc
+
+    def _plus_export_bytes(self):
+        """編集中の注釈を焼き込んだ現在の文書をバイト列で取り出す（しおりも引き継ぐ）。"""
+        doc = self.viewer.current_pdf
+        data = PDFDocumentManager.extract_pages_as_bytes(
+            doc, list(range(len(doc))), self.viewer.page_annotations)
+        try:
+            toc = doc.get_toc()
+        except Exception:
+            toc = []
+        if toc:
+            toc_doc = fitz.open(stream=data, filetype="pdf")
+            try:
+                toc_doc.set_toc([list(e) for e in toc])
+                data = toc_doc.tobytes(garbage=4, deflate=True)
+            finally:
+                toc_doc.close()
+        return data
+
+    def open_photo_to_pdf_dialog(self):
+        # 写真から新規PDFを作る機能なので、PDFが開かれていなくても使える
+        dlg = PhotoToPdfDialog(self)
+        dlg.exec()
+
+    def open_receipt_split_dialog(self):
+        doc = self._plus_require_doc()
+        if doc is None:
+            return
+        data = self._plus_export_bytes()
+        work = fitz.open(stream=data, filetype="pdf")
+        try:
+            stem = Path(self.viewer.current_file or "document.pdf").stem
+            dlg = ReceiptSplitDialog(self, work, stem)
+            dlg.exec()
+        finally:
+            work.close()
 
     def open_scan_clean_ocr_dialog(self):
         """スキャン用紙の色抜き（黄・赤・青・点々消去）＆NDLOCR-Liteダイアログを開く"""
