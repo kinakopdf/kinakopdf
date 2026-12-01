@@ -33,7 +33,7 @@ AnnotationDict = Dict[str, Any]
 AnnotationMap = Dict[int, List[AnnotationDict]]
 
 # 基本設定・スケール定数
-APP_NAME = "Secure Local PDF Editor"
+APP_NAME = "きなこPDF (Secure Local PDF Editor)"
 PROG_ID = "SecureLocalPDFEditor.pdf"
 MIME_PDF_PAGES = "application/x-secure-pdf-pages"
 
