@@ -74,6 +74,7 @@ from core.geometry import (
     TEXT_FONT_SIZE,
     estimate_text_bbox_in_pdf,
     format_number_value,
+    is_packaged_app,
     register_as_windows_pdf_handler,
 )
 from core.pdf_engine import PDFDocumentManager
@@ -153,6 +154,7 @@ class MainWindow(QMainWindow):
         )
         self.viewer.statusUpdated.connect(self.update_window_title)
         self.viewer.filesDroppedOnViewer.connect(self.on_files_dropped_on_viewer)
+        self.viewer.folderDroppedOnViewer.connect(self._load_folder_as_book)
         self.viewer.fontSizeChanged.connect(self._sync_font_spinbox)
         self.viewer.drawWidthChanged.connect(self._sync_draw_width_spinbox)
         self.viewer.colorChanged.connect(self._sync_color_combobox)
@@ -803,6 +805,24 @@ class MainWindow(QMainWindow):
             )
 
     def setup_as_default_pdf_app(self):
+        if is_packaged_app():
+            # ストア版（MSIX）は関連付けを manifest で宣言済み。自分で
+            # レジストリへ書くと仮想化されてアイコンが白紙になるため、
+            # 既定のアプリ画面へ案内するだけにする。
+            reply = QMessageBox.information(
+                self,
+                "既定のPDFソフトへの登録",
+                "ストア版のきなこPDFは、PDFファイルへの関連付けを"
+                "インストール時に登録済みです。\n\n"
+                "続けて Windows の「既定のアプリ」画面を開きますか？\n"
+                "（開いた画面の検索欄に「.pdf」と入力し、現在のアプリをクリックして\n"
+                f"「{APP_NAME}」→「既定値に設定」を選ぶと完了します）",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if reply == QMessageBox.StandardButton.Yes and sys.platform == "win32":
+                os.startfile("ms-settings:defaultapps")
+            return
         try:
             open_cmd = register_as_windows_pdf_handler()
             msg = (
@@ -2556,6 +2576,14 @@ class MainWindow(QMainWindow):
         folder_dir = QFileDialog.getExistingDirectory(self, "PDFが含まれるフォルダを選択")
         if not folder_dir:
             return
+        self._load_folder_as_book(folder_dir)
+
+    def _load_folder_as_book(self, folder_dir):
+        """指定フォルダ内の複数PDFをまとめて1つの本として開く。
+
+        フォルダ選択ダイアログと、画面へのフォルダのドラッグ＆ドロップの
+        共通の入口。
+        """
 
         def _password_callback(fname):
             # パスワード入力中は待機カーソルを一時解除し、終わったら戻す。
