@@ -53,6 +53,9 @@ jobs:
           Copy-Item msix-test\icons\kinako_pdf_50x50.png   msix-package\Assets\StoreLogo.png
           Copy-Item msix-test\icons\kinako_pdf_150x150.png msix-package\Assets\Square150x150Logo.png
           Copy-Item msix-test\icons\kinako_pdf_44x44.png   msix-package\Assets\Square44x44Logo.png
+          # Explorer のファイルアイコン用 targetsize 一式（無いと小アイコンが真っ白になる）
+          Copy-Item msix-test\icons\Square44x44Logo.targetsize-*.png msix-package\Assets\
+          Copy-Item msix-test\icons\Square44x44Logo.altform-unplated_targetsize-*.png msix-package\Assets\
           Copy-Item msix-test\icons\kinako_pdf_310x150.png msix-package\Assets\Wide310x150Logo.png
           Copy-Item msix-test\icons\kinako_pdf_310x310.png msix-package\Assets\Square310x310Logo.png
           Copy-Item msix-test\icons\kinako_pdf_71x71.png   msix-package\Assets\Square71x71Logo.png
