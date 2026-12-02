@@ -35,6 +35,262 @@ from core.geometry import (
 )
 
 
+# ---------------------------------------------------------------------------
+# 縁取り付き文字（Tr != 0）の線幅修復
+#
+# Antenna House 系の印刷ドライバは、見出しなどを「2 Tr（塗り＋縁取り）」で
+# 描き、縁取りの線幅は BT ブロックの外で設定する。MuPDF の
+# apply_redactions はページの描画命令を組み直すときに、その線幅との
+# 対応を保持できず、罫線用などの別の線幅と組み合わせてしまうため、
+# 削除していない見出しまで太字のように見えてしまう（2026-12-02 実ファイル
+# で確認: 有効線幅 0.2183 が 1.32 に化け、見出しの暗ピクセルが約28%増）。
+# そこで組み直しの前に「Tr != 0 のテキストブロックごとの有効線幅」を
+# 記録し、組み直し後に各ブロックの先頭へ同じ線幅を戻す。
+# 対応付けが少しでも疑わしい場合は何もしない（従来動作のまま）。
+# 対象はページ自身のコンテンツストリームのみ（フォームXObject内は対象外）。
+# ---------------------------------------------------------------------------
+
+_CONTENT_WS = b" \t\r\n\f\x00"
+_CONTENT_DELIMS = b"()<>[]{}/%"
+
+
+def _scan_content_tokens(data):
+    """コンテンツストリームのトークンを (開始, 終了, 種別, 値) で列挙する。
+
+    種別は 'num' / 'name' / 'op' / 'str' / 'arr' / 'punct'。
+    文字列・16進文字列・配列の中身は読み飛ばす（配列は丸ごと1トークン）。
+    """
+    tokens = []
+    i, n = 0, len(data)
+    while i < n:
+        c = data[i]
+        if c in _CONTENT_WS:
+            i += 1
+            continue
+        if c == 0x25:  # % コメント
+            j = data.find(b"\n", i)
+            i = n if j < 0 else j + 1
+            continue
+        start = i
+        if c == 0x28:  # ( ... ) リテラル文字列
+            depth = 1
+            i += 1
+            while i < n and depth:
+                ch = data[i]
+                if ch == 0x5C:
+                    i += 2
+                    continue
+                if ch == 0x28:
+                    depth += 1
+                elif ch == 0x29:
+                    depth -= 1
+                i += 1
+            tokens.append((start, i, "str", None))
+            continue
+        if c == 0x3C:  # < 16進文字列 or << 辞書開始
+            if data[i:i + 2] == b"<<":
+                tokens.append((start, i + 2, "punct", "<<"))
+                i += 2
+                continue
+            j = data.find(b">", i)
+            i = n if j < 0 else j + 1
+            tokens.append((start, i, "str", None))
+            continue
+        if c == 0x3E:  # >>
+            if data[i:i + 2] == b">>":
+                tokens.append((start, i + 2, "punct", ">>"))
+                i += 2
+                continue
+            tokens.append((start, i + 1, "punct", ">"))
+            i += 1
+            continue
+        if c == 0x5B:  # [ 配列（中身は読み飛ばす）
+            depth = 1
+            i += 1
+            while i < n and depth:
+                ch = data[i]
+                if ch == 0x28:
+                    d2 = 1
+                    i += 1
+                    while i < n and d2:
+                        cc = data[i]
+                        if cc == 0x5C:
+                            i += 2
+                            continue
+                        if cc == 0x28:
+                            d2 += 1
+                        elif cc == 0x29:
+                            d2 -= 1
+                        i += 1
+                    continue
+                if ch == 0x3C and data[i:i + 2] != b"<<":
+                    j = data.find(b">", i)
+                    i = n if j < 0 else j + 1
+                    continue
+                if ch == 0x5B:
+                    depth += 1
+                elif ch == 0x5D:
+                    depth -= 1
+                i += 1
+            tokens.append((start, i, "arr", None))
+            continue
+        if c == 0x5D:
+            tokens.append((start, i + 1, "punct", "]"))
+            i += 1
+            continue
+        if c == 0x2F:  # /名前
+            i += 1
+            while i < n and data[i] not in _CONTENT_WS and data[i] not in _CONTENT_DELIMS:
+                i += 1
+            tokens.append((start, i, "name", data[start + 1:i].decode("latin-1")))
+            continue
+        i += 1
+        while i < n and data[i] not in _CONTENT_WS and data[i] not in _CONTENT_DELIMS:
+            i += 1
+        raw = data[start:i]
+        try:
+            tokens.append((start, i, "num", float(raw)))
+        except ValueError:
+            tokens.append((start, i, "op", raw.decode("latin-1")))
+    return tokens
+
+
+def _collect_stroked_text_blocks(data):
+    """Tr != 0 を使うテキストブロックを出現順に集める。
+
+    各要素: {"font", "size", "pos", "width", "bt_end"}
+    pos はブロック内の最初の Td/TD の移動量（なければ Tm の平行移動分）。
+    width は Tr 実行時点の有効線幅。
+    """
+    blocks = []
+    width = 1.0
+    width_stack = []
+    font_name, font_size = None, None
+    operands = []
+    cur = None
+    for (_start, end, kind, val) in _scan_content_tokens(data):
+        if kind != "op":
+            operands.append((kind, val))
+            continue
+        op = val
+        if op == "q":
+            width_stack.append(width)
+        elif op == "Q":
+            if width_stack:
+                width = width_stack.pop()
+        elif op == "w":
+            if operands and operands[-1][0] == "num":
+                width = operands[-1][1]
+        elif op == "BT":
+            cur = {"font": font_name, "size": font_size, "pos": None,
+                   "pos_tm": None, "width": None, "tr": 0.0, "bt_end": end}
+        elif op == "ET":
+            if cur is not None and cur["tr"]:
+                if cur["pos"] is None:
+                    cur["pos"] = cur["pos_tm"]
+                del cur["pos_tm"]
+                blocks.append(cur)
+            cur = None
+        elif op == "Tf":
+            if len(operands) >= 2 and operands[-2][0] == "name" \
+                    and operands[-1][0] == "num":
+                font_name, font_size = operands[-2][1], operands[-1][1]
+                if cur is not None:
+                    cur["font"], cur["size"] = font_name, font_size
+        elif op == "Tr":
+            if operands and operands[-1][0] == "num":
+                tr_val = operands[-1][1]
+                if cur is not None:
+                    cur["tr"] = tr_val
+                    if tr_val and cur["width"] is None:
+                        cur["width"] = width
+        elif op in ("Td", "TD"):
+            if cur is not None and cur["pos"] is None and len(operands) >= 2 \
+                    and operands[-2][0] == "num" and operands[-1][0] == "num":
+                cur["pos"] = (operands[-2][1], operands[-1][1])
+        elif op == "Tm":
+            if cur is not None and cur["pos_tm"] is None and len(operands) >= 6 \
+                    and all(o[0] == "num" for o in operands[-6:]):
+                cur["pos_tm"] = (operands[-2][1], operands[-1][1])
+        operands = []
+    return blocks
+
+
+def _capture_stroked_text_blocks(page):
+    """組み直し前のページから Tr != 0 ブロックを記録する（失敗時は空）。"""
+    try:
+        doc = page.parent
+        if doc is None:
+            return []
+        xrefs = page.get_contents()
+        if not xrefs:
+            return []
+        data = b"".join(doc.xref_stream(x) for x in xrefs)
+        return _collect_stroked_text_blocks(data)
+    except Exception:
+        return []
+
+
+def _stroked_blocks_compatible(before, after):
+    if before["font"] != after["font"]:
+        return False
+    if before["size"] is None or after["size"] is None:
+        return False
+    if abs(before["size"] - after["size"]) > 0.01:
+        return False
+    bp, ap = before["pos"], after["pos"]
+    if bp is not None and ap is not None:
+        if abs(bp[0] - ap[0]) > 0.05 or abs(bp[1] - ap[1]) > 0.05:
+            return False
+    return True
+
+
+def _repair_stroked_text_widths(page, before_blocks):
+    """組み直し後のストリームへ、記録した線幅を各ブロック先頭へ戻す。
+
+    組み直し後の全ブロックが、記録側の部分列として（順序・フォント・
+    サイズ・位置が）対応づけられた場合だけ書き換える。それ以外は
+    何もしない。削除対象自体が縁取り文字だった場合は、記録側に
+    余りが出るが、それは正常として扱う。
+    """
+    if not before_blocks:
+        return
+    try:
+        doc = page.parent
+        if doc is None:
+            return
+        xrefs = page.get_contents()
+        if not xrefs:
+            return
+        data = b"".join(doc.xref_stream(x) for x in xrefs)
+        after_blocks = _collect_stroked_text_blocks(data)
+        if not after_blocks or len(after_blocks) > len(before_blocks):
+            return
+        inserts = []
+        bi = 0
+        for after in after_blocks:
+            matched = None
+            while bi < len(before_blocks):
+                cand = before_blocks[bi]
+                bi += 1
+                if _stroked_blocks_compatible(cand, after):
+                    matched = cand
+                    break
+            if matched is None:
+                return
+            w = matched["width"]
+            if w is None or not (0.0 <= w <= 100.0):
+                return
+            inserts.append((after["bt_end"], f" {w:.6g} w".encode("latin-1")))
+        for pos, payload in sorted(inserts, reverse=True):
+            data = data[:pos] + payload + data[pos:]
+        doc.update_stream(xrefs[0], data)
+        for x in xrefs[1:]:
+            doc.update_stream(x, b"")
+    except Exception:
+        logger.debug("Stroked text width repair skipped", exc_info=True)
+
+
 class PDFDocumentManager:
 
     @staticmethod
@@ -119,6 +375,7 @@ class PDFDocumentManager:
         触れず、文字データだけを取り除く。OCR文字の不可視置換用で、
         見た目（画像）をそのままに内部の文字データだけを差し替える。
         """
+        stroked_blocks = _capture_stroked_text_blocks(page)
         if raw_rects:
             view_rects = cls._raw_rects_to_view_rects(page, raw_rects)
             if view_rects:
@@ -129,6 +386,8 @@ class PDFDocumentManager:
             keep_view_rects = cls._raw_rects_to_view_rects(page, keep_image_raw_rects)
             if keep_view_rects:
                 cls._remove_text_chars_in_view_rects(page, keep_view_rects)
+
+        _repair_stroked_text_widths(page, stroked_blocks)
 
     @classmethod
     def _erase_overlay_image_pixels_for_rects(cls, page, view_rects):
@@ -232,6 +491,7 @@ class PDFDocumentManager:
         if not view_rects:
             return
 
+        stroked_blocks = _capture_stroked_text_blocks(page)
         for vr in view_rects:
             page.add_redact_annot(vr, fill=fill_color)
 
@@ -298,6 +558,8 @@ class PDFDocumentManager:
                 )
             except TypeError:
                 page.apply_redactions(images=img_none)
+
+        _repair_stroked_text_widths(page, stroked_blocks)
 
     @classmethod
     def bake_annotations_to_doc(cls, doc, page_annotations, verify=True):

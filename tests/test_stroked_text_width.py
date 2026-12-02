@@ -1,0 +1,118 @@
+# -*- coding: utf-8 -*-
+"""縁取り付き文字（Tr != 0）の線幅修復テスト。
+
+Antenna House 系ドライバは見出しを「2 Tr（塗り＋縁取り）」で描き、線幅は
+BT の外で設定する。MuPDF の apply_redactions が描画命令を組み直すと
+その線幅が化けて見出しが太字のように見えるため、組み直し前後で線幅を
+記録・復元する仕組み（core.pdf_engine の _capture/_repair）を検証する。
+"""
+import sys
+import unittest
+from pathlib import Path
+
+_THIS_DIR = Path(__file__).resolve().parent
+_ROOT_DIR = _THIS_DIR.parent if (_THIS_DIR.name == "tests" or not (_THIS_DIR / "core").is_dir()) else _THIS_DIR
+if str(_ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(_ROOT_DIR))
+
+import fitz
+
+from core.pdf_engine import (
+    PDFDocumentManager,
+    _collect_stroked_text_blocks,
+)
+
+
+def _dark_pixels(page, clip, dpi=150):
+    import numpy as np
+    pix = page.get_pixmap(dpi=dpi, clip=clip)
+    img = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)
+    gray = img[:, :, 0].astype(int)
+    return int((gray < 128).sum())
+
+
+def _make_stroked_doc():
+    """見出しが 0.2 w + 2 Tr で描かれた、ドライバ出力風のPDFを作る。"""
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.draw_line(fitz.Point(40, 30), fitz.Point(550, 30), width=4)
+    page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
+    page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
+    page.insert_text(fitz.Point(50, 200), "KEEP", fontsize=12)
+    xrefs = page.get_contents()
+    data = b"".join(doc.xref_stream(x) for x in xrefs)
+    old = b"BT\n1 0 0 1 50 762 Tm\n/helv 20 Tf"
+    assert old in data
+    data = data.replace(old, b"0.2 w\nBT\n1 0 0 1 50 762 Tm\n/helv 20 Tf 2 Tr", 1)
+    doc.update_stream(xrefs[0], data)
+    for x in xrefs[1:]:
+        doc.update_stream(x, b"")
+    return doc, page
+
+
+class TestCollectStrokedBlocks(unittest.TestCase):
+    def test_collects_only_stroked_blocks_with_effective_width(self):
+        stream = (
+            b"q 0.2183 w BT /F1 10.919 Tf 1 0 0 1 0 0 Tm 2 Tr "
+            b"67.325 567.24 Td [<0BE7>] TJ ET Q\n"
+            b"BT /F0 12 Tf 0 Tr (plain) Tj ET\n"
+            b"q 5 w BT /F1 18 Tf 2 Tr 10 20 Td [<1234>] TJ ET Q\n"
+            b"BT /F0 9 Tf (no tr here) Tj ET\n"
+        )
+        blocks = _collect_stroked_text_blocks(stream)
+        self.assertEqual(len(blocks), 2)
+        self.assertEqual(blocks[0]["font"], "F1")
+        self.assertAlmostEqual(blocks[0]["size"], 10.919)
+        self.assertAlmostEqual(blocks[0]["width"], 0.2183)
+        self.assertEqual(blocks[0]["pos"], (67.325, 567.24))
+        self.assertAlmostEqual(blocks[1]["width"], 5.0)
+        self.assertEqual(blocks[1]["pos"], (10.0, 20.0))
+
+    def test_width_set_inside_block_is_used(self):
+        stream = b"BT /F1 10 Tf 0.5 w 2 Tr (x) Tj ET"
+        blocks = _collect_stroked_text_blocks(stream)
+        self.assertEqual(len(blocks), 1)
+        self.assertAlmostEqual(blocks[0]["width"], 0.5)
+
+
+class TestStrokedWidthRepairIntegration(unittest.TestCase):
+    def test_delete_preserves_heading_stroke_width(self):
+        doc, page = _make_stroked_doc()
+        try:
+            clip = fitz.Rect(40, 55, 220, 95)
+            before_dark = _dark_pixels(page, clip)
+            rect = page.search_for("DELETE_ME")[0]
+            PDFDocumentManager.apply_text_only_redactions_to_page(page, [rect])
+
+            text = page.get_text()
+            self.assertNotIn("DELETE_ME", text)
+            self.assertIn("HEADING", text)
+            self.assertIn("KEEP", text)
+
+            data = b"".join(doc.xref_stream(x) for x in page.get_contents())
+            blocks = _collect_stroked_text_blocks(data)
+            self.assertEqual(len(blocks), 1)
+            self.assertAlmostEqual(blocks[0]["width"], 0.2)
+
+            after_dark = _dark_pixels(page, clip)
+            self.assertLessEqual(after_dark, before_dark * 1.05)
+        finally:
+            doc.close()
+
+    def test_plain_pdf_unaffected(self):
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        try:
+            page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
+            page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
+            rect = page.search_for("DELETE_ME")[0]
+            PDFDocumentManager.apply_text_only_redactions_to_page(page, [rect])
+            text = page.get_text()
+            self.assertNotIn("DELETE_ME", text)
+            self.assertIn("HEADING", text)
+        finally:
+            doc.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
