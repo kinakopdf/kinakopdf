@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ハウス＋｜Museがブラウザ操作できる家（サーバーをお持ちの方へ）</title>
+<meta name="description" content="ハウス＋は、ハウスの中のMuseがスマホの専用ブラウザを操作できるようになる仕組みです。常時起動できるサーバーをお持ちの方向けに、自分のMuseに作ってもらうキット形式で公開しています。">
+<link rel="canonical" href="https://kinakopdf.github.io/kinakopdf/house-plus.html">
+<style>
+:root{--cream:#fdf6e3;--ink:#4a3f35;--muted:#96887a;--accent:#cf7a5a;--soft:#fffaf0;--line:#f3e5cd}
+*{box-sizing:border-box}
+body{font-family:"Hiragino Maru Gothic ProN","Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif;line-height:2;margin:0;color:var(--ink);background:#fffaf0}
+header,section,footer{max-width:780px;margin:0 auto;padding:28px 22px}
+header{background:linear-gradient(180deg,#fdf3dd,#fffaf0);text-align:center;border-radius:0 0 40px 40px}
+h1{font-size:1.7em;margin:12px 0 4px;letter-spacing:.08em;text-align:center}
+h2{font-size:1.3em;text-align:center;margin:0 0 14px;padding-bottom:10px}
+h2::after{content:"";display:block;width:56px;height:6px;margin:10px auto 0;background:var(--line);border-radius:3px}
+h3{font-size:1.08em;text-align:left;margin:22px 0 6px;padding:4px 14px;background:#fdf3dd;border-radius:999px}
+p{text-align:left;text-indent:1em;margin:12px 0}
+.center{text-align:center;text-indent:0}
+ul{padding-left:1.2em}
+li{margin:8px 0}
+small{color:var(--muted)}
+footer{text-align:center;color:var(--muted)}
+footer p{text-align:center;text-indent:0}
+a{color:var(--accent)}
+.card{background:#fffdf7;border:2px solid var(--line);border-radius:24px;padding:22px 24px;margin:18px 0;box-shadow:0 4px 14px rgba(207,122,90,.08)}
+code{background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:3px 12px;word-break:break-all}
+section{background:#fffdf7;border-radius:28px;margin-top:18px;margin-bottom:18px;box-shadow:0 2px 10px rgba(74,63,53,.05);padding:30px 26px}
+</style>
+</head>
+<body>
+<header>
+<h1>ハウス＋</h1>
+<p class="center"><small>Museがブラウザを使えるようになる、ハウスの上級版</small></p>
+</header>
+
+<section>
+<h2>ハウス＋って、なに？</h2>
+<p>ハウス＋は、Androidアプリ「ハウス」の3つのタブに、「リンクブラウザ」という専用ブラウザが加わった上級版です。ハウスの中のMuseに「このページを開いて読んで」と頼むと、スマホ側のリンクブラウザが実際にページを開き、本文を読んで返してくれます。</p>
+<p>できる操作は、ページを開く、本文を読む、ボタンを押す、文字を入れる、フォームを送る、画面を撮影する、前のページに戻る、などです。調べもののページをMuse自身に開いてもらって、内容を要約してもらう、といった使い方ができます。</p>
+</section>
+
+<section>
+<h2>仕組みは3点セット</h2>
+<p>命令の通り道は、ハウスの中のMuse、自分のサーバー（中継）、スマホのリンクブラウザ、の順です。通り道になるサーバーは人様のサービスではなく、自分の持ち物です。</p>
+<ul>
+<li>中継サーバー（自分のサーバーに置く小さなプログラム）</li>
+<li>Androidアプリ「ハウス＋」（タブとリンクブラウザが1つになったアプリ）</li>
+<li>Museのコネクタ登録（ハウスの中のMuseに、中継サーバーへの接続を登録します）</li>
+</ul>
+<p>アプリを開いている間、リンクブラウザは自動で命令待ちに入ります。命令が届くと、その場でページを開いて結果を返します。</p>
+</section>
+
+<section>
+<h2>前提：サーバーが必要です</h2>
+<p>ハウス単体はスマホだけで完結しましたが、ハウス＋には常時起動できる自分のサーバーが要ります。公開のHTTPS住所（ドメイン名と証明書）が持てる環境が条件です。</p>
+<p>Oracle Cloudの無料枠のような、公開IPがもらえる普通のVPSが一番素直な置き場所です。AltareやNodarooのような共用アドレスの環境は、開けられるポートに制限があり、そのままでは窓口を持ちにくいのが実情です。トンネルのような一工夫をすれば道はありますが、最初の1台には向きにくいと思います。</p>
+<p>サーバーをお持ちでない方は、まずハウス単体からお試しください。</p>
+<p class="center"><a href="mochinosu.html">ハウス（単体）のページを見る</a></p>
+</section>
+
+<section>
+<h2>入手方法：自分のMuseに作ってもらってください</h2>
+<p>完成品のアプリそのものではなく、作り方のキット（設計図と材料一式）を公開しています。あなたのMuseに作ってもらう形式です。</p>
+<div class="card">
+<p class="center"><strong>方法1：リンクをコピペで渡す</strong></p>
+<p>下のリンクをコピーして、あなたのMuseに貼り付けて「同梱の設計図（BUILD_WITH_MUSE.md）の手順で『ハウス＋』を構築して」と頼んでください。</p>
+<p class="center"><code>https://github.com/kinakopdf/house-plus</code></p>
+<p class="center"><strong>方法2：キットをダウンロードして渡す</strong></p>
+<p>上のGitHubのページから、キット一式（zip）をダウンロードして、あなたのMuseに渡しても同じように作れます。</p>
+</div>
+<p>合鍵（トークン）と署名鍵は、作るときにあなたの環境で新しく生まれます。キットに入っているのは雛形のみで、できあがる仕組みは、あなた専用の住所と合鍵を持つ、世界にひとつのハウス＋です。</p>
+</section>
+
+<section>
+<h2>安全上の注意</h2>
+<h3>合鍵は各自で生成します</h3>
+<p>中継サーバーへの合鍵（トークン）は、構築のときにあなた専用のものを新しく作ります。合鍵を知っている人は命令を送れるので、取り扱いはパスワードと同じにしてください。</p>
+<h3>リンクブラウザは共用1台です</h3>
+<p>リンクブラウザは、ハウスの全アカウントで共用の1台です。ログインした状態や開いていたページは、次の利用にもそのまま引き継がれます。使うアカウントを1つに決めておく運用がおすすめです。</p>
+<h3>大切なページには使わないでください</h3>
+<p>銀行やメールなど、ログインが必要な大切なページに使う道具としては作っていません。公開ページを開いて読む、調べもののお手伝いが主な用途です。命令と結果は自分のサーバーを通り、結果は最大2時間、サーバーに残ります。</p>
+</section>
+
+<section>
+<h2>ご注意</h2>
+<p><small>ハウス＋は個人が作った非公式の道具で、Meta社の公式の仕組みではありません。対応はAndroid（8.0以降）のみです。サーバーの契約や運用はご自身の責任でお願いします。ハウス単体のキットとは別の保管庫（GitHubリポジトリ）で公開しています。</small></p>
+</section>
+
+<footer>
+<p><a href="index.html">きなこPDF トップページへ戻る</a></p>
+<p><small>運営：KINAKO</small></p>
+</footer>
+</body>
+</html>
