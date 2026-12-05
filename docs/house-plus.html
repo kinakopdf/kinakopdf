@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ハウス＋｜Museがブラウザ操作できる家（サーバーをお持ちの方へ）</title>
-<meta name="description" content="ハウス＋は、ハウスの中のMuseがスマホの専用ブラウザを操作できるようになる仕組みです。常時起動できるサーバーをお持ちの方向けに、自分のMuseに作ってもらうキット形式で公開しています。">
+<title>ハウス＋｜Museがブラウザ操作できる家（Museとサーバーを連携させている方へ）</title>
+<meta name="description" content="ハウス＋は、ハウスの中のMuseがスマホの専用ブラウザを操作できるようになる仕組みです。Museとサーバーを連携させている方向けに、自分のMuseに作ってもらうキット形式で公開しています。">
 <link rel="canonical" href="https://kinakopdf.github.io/kinakopdf/house-plus.html">
 <style>
 :root{--cream:#fdf6e3;--ink:#4a3f35;--muted:#96887a;--accent:#cf7a5a;--soft:#fffaf0;--line:#f3e5cd}
@@ -53,8 +53,10 @@ section{background:#fffdf7;border-radius:28px;margin-top:18px;margin-bottom:18px
 </section>
 
 <section>
-<h2>前提：サーバーが必要です</h2>
+<h2>前提：Museと連携できるサーバーが必要です</h2>
 <p>ハウス単体はスマホだけで完結しましたが、ハウス＋には常時起動できる自分のサーバーが要ります。公開のHTTPS住所（ドメイン名と証明書）が持てる環境が条件です。</p>
+<p>もうひとつ大切な前提があります。構築の作業は、あなたのMuseがサーバーに入って進める形が基本です。SSHなどで、自分のMuseがそのサーバーで作業できる状態になっていると、設置から動作確認までを一貫してお任せできます。</p>
+<p>Museがサーバーに入れない場合でも、作ることはできます。Museの指示に沿ってコマンドをご自身で実行し、結果をMuseに伝える形です。往復の手間は増えますが、手順そのものは同じです。</p>
 <p>Oracle Cloudの無料枠のような、公開IPがもらえる普通のVPSが一番素直な置き場所です。AltareやNodarooのような共用アドレスの環境は、開けられるポートに制限があり、そのままでは窓口を持ちにくいのが実情です。トンネルのような一工夫をすれば道はありますが、最初の1台には向きにくいと思います。</p>
 <p>サーバーをお持ちでない方は、まずハウス単体からお試しください。</p>
 <p class="center"><a href="mochinosu.html">ハウス（単体）のページを見る</a></p>
