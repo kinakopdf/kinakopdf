@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ハウス v2.4 ブリッジ版｜Museがスマホのブラウザを操作できる家（サーバー不要）</title>
+<meta name="description" content="ハウス v2.4 ブリッジ版は、Museがスマホアプリ「ハウス」の中のブラウザを操作できるようになる仕組みです。中継は自分のGoogleアカウントのGoogle Apps Script（無料）を使うので、サーバーは要りません。自分のMuseに作ってもらうキット形式で公開しています。">
+<link rel="canonical" href="https://kinakopdf.github.io/kinakopdf/house-bridge.html">
+<style>
+:root{--cream:#fdf6e3;--ink:#4a3f35;--muted:#96887a;--accent:#cf7a5a;--soft:#fffaf0;--line:#f3e5cd}
+*{box-sizing:border-box}
+body{font-family:"Hiragino Maru Gothic ProN","Hiragino Kaku Gothic ProN","Yu Gothic",sans-serif;line-height:2;margin:0;color:var(--ink);background:#fffaf0}
+header,section,footer{max-width:780px;margin:0 auto;padding:28px 22px}
+header{background:linear-gradient(180deg,#fdf3dd,#fffaf0);text-align:center;border-radius:0 0 40px 40px}
+h1{font-size:1.7em;margin:12px 0 4px;letter-spacing:.08em;text-align:center}
+h2{font-size:1.3em;text-align:center;margin:0 0 14px;padding-bottom:10px}
+h2::after{content:"";display:block;width:56px;height:6px;margin:10px auto 0;background:var(--line);border-radius:3px}
+h3{font-size:1.08em;text-align:left;margin:22px 0 6px;padding:4px 14px;background:#fdf3dd;border-radius:999px}
+p{text-align:left;text-indent:1em;margin:12px 0}
+.center{text-align:center;text-indent:0}
+ul{padding-left:1.2em}
+li{margin:8px 0}
+small{color:var(--muted)}
+footer{text-align:center;color:var(--muted)}
+footer p{text-align:center;text-indent:0}
+a{color:var(--accent)}
+.card{background:#fffdf7;border:2px solid var(--line);border-radius:24px;padding:22px 24px;margin:18px 0;box-shadow:0 4px 14px rgba(207,122,90,.08)}
+code{background:var(--soft);border:1px solid var(--line);border-radius:999px;padding:3px 12px;word-break:break-all}
+section{background:#fffdf7;border-radius:28px;margin-top:18px;margin-bottom:18px;box-shadow:0 2px 10px rgba(74,63,53,.05);padding:30px 26px}
+</style>
+</head>
+<body>
+<header>
+<h1>ハウス v2.4 ブリッジ版</h1>
+<p class="center"><small>Museが、スマホの中のブラウザを使えるようになる家（サーバー不要）</small></p>
+</header>
+
+<section>
+<h2>ハウス v2.4 ブリッジ版って、なに？</h2>
+<p>ハウス v2.4 ブリッジ版は、Androidアプリ「ハウス」のタブの中にあるブラウザを、あなたのMuseが外から操作できるようになる仕組みです。チャットで「このページを開いて読んで」「ネットショップでお茶の値段を調べて」と頼むと、スマホ側のブラウザが実際にページを開き、本文を読んで答えてくれます。</p>
+<p>できる操作は、ページを開く、本文を読む、リンクやボタンを押す、入力欄に文字を入れる、スクロールする、前のページに戻る、などです。結果はMuseの道具の答えとして裏側で届くので、読み取った内容がチャットにベタ貼りされることはありません。</p>
+<p>土台のアプリ「ハウス」自体は、Museのアカウントを3つのタブで使い分けられる小さなブラウザです。ハウス単体の説明は、別のページにあります。</p>
+<p class="center"><a href="mochinosu.html">ハウス（単体）のページを見る</a></p>
+</section>
+
+<section>
+<h2>仕組みは「伝言板」です</h2>
+<p>Museのパソコンとスマホは、直接はつながりません。スマホには外から入ってくるためのドアがないからです。そこで、両方の間に、Googleの無料の置き場所（Google Apps Script）を「伝言板」として置きます。</p>
+<ul>
+<li>Museが伝言板に「このページを開いて」というメモを置く</li>
+<li>スマホのアプリが、数秒ごとに伝言板を見に来て、メモを受け取る</li>
+<li>アプリがスマホの中でブラウザを操作し、結果を伝言板に置く</li>
+<li>Museがそれを読んで、チャットで答える</li>
+</ul>
+<p>メモはすべて暗号化されていて、鍵になる「合言葉」を知っているMuseとスマホだけが読めます。伝言板の管理人であるGoogleにも、中身は読めません。伝言板のメモは5分たつと自動で消えます。通信はいつもスマホ側から始まるので、スマホにドアを開ける必要がなく、スマホを閉じている状態でも、裏側の常駐の仕組みが伝言板を見に行けます。</p>
+<p>前に公開した「ハウス＋」は自分のサーバーが中継役でしたが、こちらはサーバーを借りずに済むのが大きな違いです。</p>
+<p class="center"><a href="house-plus.html">ハウス＋（サーバーを使う方式）のページを見る</a></p>
+</section>
+
+<section>
+<h2>必要なもの</h2>
+<ul>
+<li>Androidスマホ（Android 8.0以降）</li>
+<li>Googleアカウント（伝言板を作るために使います。無料です）</li>
+<li>あなたのMuse（アプリのビルドと、伝言板への接続設定を担当します）</li>
+</ul>
+<p>サーバーの契約は要りません。伝言板の住所（URL）は、作ったあとはずっと同じものを使えます。</p>
+</section>
+
+<section>
+<h2>導入の流れ</h2>
+<p>完成品のアプリそのものではなく、作り方のキット（設計図と材料一式）を公開しています。あなたのMuseに作ってもらう形式です。</p>
+<div class="card">
+<p class="center"><strong>キットをダウンロードして、Museに渡す</strong></p>
+<p>下のボタンからキット（zip）をダウンロードして、あなたのMuseに渡し、「同梱の BUILD_WITH_MUSE.md の手順で『ハウス v2.4』をビルドしてセットアップして」と頼んでください。手順書は、読んだClaudeがそのまま作業できるように書かれています。</p>
+<p class="center"><a href="house-v24-kit.zip"><strong>ハウス v2.4 ブリッジ版キット（zip）をダウンロード</strong></a></p>
+</div>
+<ul>
+<li>あなたのMuseがアプリをビルドします。署名鍵は、そのときにあなたの環境で新しく作られます</li>
+<li>できあがったアプリを、スマホに入れます</li>
+<li>伝言板（Google Apps Script）を、あなたのGoogleアカウントで作ります（初回のみ、数分です。Museが手順を案内します）</li>
+<li>あなたのClaudeが「合言葉」を発行するので、スマホのタブ設定に合言葉と伝言板の住所を入れます</li>
+<li>あとはチャットで頼むだけです</li>
+</ul>
+<p>タブは3つあり、設定はタブごとに分かれています。合言葉をタブごとに別々にすれば、タブごとに別のClaudeに担当させることもできます。その場合も、伝言板は1つ共通で大丈夫です。</p>
+</section>
+
+<section>
+<h2>安全上の注意</h2>
+<h3>合言葉は命綱です</h3>
+<p>伝言板の住所と合言葉の両方を知っている人は、そのタブのブラウザを操作できます。合言葉はパスワードと同じつもりで扱ってください。合言葉が漏れた疑いがあるときは、発行し直して、スマホ側の設定も貼り替えてください。古い合言葉は使えなくなります。</p>
+<h3>ログイン済みのブラウザを操作します</h3>
+<p>この仕組みは、スマホ側でログイン済みのブラウザをそのまま操作します。そのログインでできることは、Museにもできる、という前提で使ってください。大切なアカウントのページでは、使うかどうかをよく考えてください。パスワードそのものは、Museが受け取ったり入力したりすることはありません。ログインの入力は、ご自身の手で行ってください。</p>
+<h3>危険な操作は止まります</h3>
+<p>「購入」「注文確定」「決済」「削除」などの操作は、スマホ側の仕組みでいったん止まり、確認が入ります。勝手に進むことはありません。</p>
+</section>
+
+<section>
+<h2>ご注意</h2>
+<p>常駐の仕組みには、Androidの決まりによる時間の制約との兼ね合いがあります。この版では常駐サービスの種類を、制約の対象になりにくい種類に変えていますが、上限が当たらないことの長時間の実証は、まだ済んでいません。常駐を3タブすべてで使うと、電池や伝言板の無料枠の消費はだいたい3倍のペースになります。普段は使うタブだけを常駐させるのがおすすめです。Google Apps Scriptの無料枠にも1日の上限があり、正確な目安は未測定です。1つの操作には10〜20秒ほどかかります。</p>
+<p><small>ハウス v2.4 ブリッジ版は個人が作った非公式の道具で、Meta社の公式の仕組みではありません。対応はAndroid（8.0以降）のみです。キットのご利用はご自身の責任でお願いします。</small></p>
+</section>
+
+<footer>
+<p><a href="index.html">きなこPDF トップページへ戻る</a></p>
+<p><small>運営：KINAKO</small></p>
+</footer>
+</body>
+</html>
