@@ -46,6 +46,7 @@ select{padding:9px;border:1.5px solid var(--line);border-radius:10px;background:
 .counts.c span{font-size:.8rem;color:var(--muted)}
 .counts input{width:76px;padding:8px;font-size:1rem;border:1.5px solid var(--line);
 border-radius:10px;text-align:right;background:#fffdf9}
+.counts.money input{width:150px;max-width:62vw}
 .radio-line{display:flex;gap:18px;flex-wrap:wrap;padding:6px 0}
 .radio-line label{display:flex;gap:6px;align-items:center;font-size:.95rem;cursor:pointer}
 .chk{display:flex;gap:8px;align-items:flex-start;padding:6px 0;font-size:.93rem;cursor:pointer}
@@ -178,25 +179,26 @@ footer p{text-indent:1em;margin:6px 0}
 </div>
 <div class="row">
 <label>生命保険料（支払額）<small>控除額は自動で計算します。新・旧の区分ごとに1年間の支払額を入れてください。</small></label>
-<div class="counts">
-<div class="c"><span>新 一般生命</span><input type="number" id="lifeNewGen" min="0"></div>
-<div class="c"><span>旧 一般生命</span><input type="number" id="lifeOldGen" min="0"></div>
-<div class="c"><span>介護医療</span><input type="number" id="lifeMed" min="0"></div>
-<div class="c"><span>新 個人年金</span><input type="number" id="lifeNewPen" min="0"></div>
-<div class="c"><span>旧 個人年金</span><input type="number" id="lifeOldPen" min="0"></div>
+<div class="counts money">
+<div class="c"><span>新 一般生命</span><input type="number" id="lifeNewGen" min="0" inputmode="numeric"></div>
+<div class="c"><span>旧 一般生命</span><input type="number" id="lifeOldGen" min="0" inputmode="numeric"></div>
+<div class="c"><span>介護医療</span><input type="number" id="lifeMed" min="0" inputmode="numeric"></div>
+<div class="c"><span>新 個人年金</span><input type="number" id="lifeNewPen" min="0" inputmode="numeric"></div>
+<div class="c"><span>旧 個人年金</span><input type="number" id="lifeOldPen" min="0" inputmode="numeric"></div>
 </div>
 </div>
 <div class="row">
 <label>地震保険料（支払額）<small>控除額は自動で計算します。</small></label>
-<div class="counts">
-<div class="c"><span>地震保険料</span><input type="number" id="quake" min="0"></div>
-<div class="c"><span>旧長期損害保険料</span><input type="number" id="quakeOldLong" min="0"></div>
+<div class="counts money">
+<div class="c"><span>地震保険料</span><input type="number" id="quake" min="0" inputmode="numeric"></div>
+<div class="c"><span>旧長期損害保険料</span><input type="number" id="quakeOldLong" min="0" inputmode="numeric"></div>
 </div>
 </div>
 <div class="row">
-<label>所得金額調整控除<small>給与収入が850万円を超えて、子育て・介護などの要件にあてはまる方など。金額が分かる場合だけ入れてください。</small></label>
-<div class="inp"><input type="number" id="choseiInput" min="0" inputmode="numeric"><span class="unit">円</span><span class="man"></span></div>
+<label>所得金額調整控除<small>所得控除ではなく、給与所得の金額から直接差し引く調整です。金額は自動で計算します（給与と年金の両方がある場合は、そちらも自動です）。</small></label>
+<div class="inp"><span class="unit" id="choseiPreview">自動計算：0円</span></div>
 </div>
+<label class="chk"><input type="checkbox" id="choseiEligible"> 給与収入が850万円を超えていて、次のいずれかにあてはまる（本人が特別障害者／23歳未満の扶養親族がいる／特別障害者である扶養親族・同一生計配偶者がいる）</label>
 <div class="row">
 <label>その他の所得控除<small>障害者控除・寡婦控除・ひとり親控除・勤労学生控除・雑損控除などがある場合、その合計額。所得税と住民税で金額が違う場合は分けて入れてください（住民税側が空欄なら所得税側と同じとして計算します）。</small></label>
 <div class="inp"><input type="number" id="otherDedIT" min="0" placeholder="所得税分"><span class="unit">円</span></div>
@@ -308,6 +310,23 @@ function calcSalaryIncomeR8(rev) {
   if (r <= 6599999) { const b = Math.floor(r / 4000) * 1000; return Math.max(0, (b * 32 - 4400000) / 10); }
   if (r <= 8499999) return Math.max(0, Math.floor(r * 9 / 10) - 1100000);
   return Math.max(0, r - 1950000);
+}
+/* ---- 所得金額調整控除（所得控除ではなく、給与所得の金額から差し引く調整） ---- */
+/* (1) 給与収入850万円超で、本人特別障害者／23歳未満の扶養親族あり／
+      特別障害者である扶養親族・同一生計配偶者あり、のいずれかの場合：
+      （給与収入（1,000万円が上限）－850万円）×10％（上限15万円） */
+function choseiA(salaryRev, eligible) {
+  const r = N(salaryRev);
+  if (!eligible || r <= 8500000) return 0;
+  return Math.min(150000, Math.floor((Math.min(r, 10000000) - 8500000) * 0.1));
+}
+/* (2) 給与所得と公的年金等に係る雑所得の両方がある場合：
+      （給与所得（10万円が限度）＋年金雑所得（10万円が限度））－10万円。
+      両方にあてはまる場合は (1) を引いた後の給与所得で計算する */
+function choseiB(salaryIncAfterA, pensionInc) {
+  const a = Math.min(Math.max(0, salaryIncAfterA), 100000);
+  const b = Math.min(Math.max(0, pensionInc), 100000);
+  return Math.max(0, a + b - 100000);
 }
 /* ---- 基礎控除（所得税・令和8年分、検証済みロジックと同一） ---- */
 function calcKisoR8(totalIncome) {
@@ -437,11 +456,16 @@ function marginalRateOf(amount) {
 
 /* ================= 入力から派生値をまとめる ================= */
 function buildDerived(inp) {
-  const salaryInc = calcSalaryIncomeR8(inp.salaryRev);
+  const salaryIncRaw = calcSalaryIncomeR8(inp.salaryRev);
   const pensionIncPre = pensionIncome(inp.pensionRev, inp.pensionOver65, 0);
-  const otherNoPension = salaryInc + N(inp.businessInc) + N(inp.realestateInc) + N(inp.dividendInc)
+  const otherNoPension = salaryIncRaw + N(inp.businessInc) + N(inp.realestateInc) + N(inp.dividendInc)
     + Math.max(0, N(inp.ichijiAmount) - 500000) / 2 + N(inp.otherMiscInc);
   const pensionInc = pensionIncome(inp.pensionRev, inp.pensionOver65, otherNoPension);
+  /* 所得金額調整控除：給与所得そのものから差し引く（所得控除の合計には入れない） */
+  const chA = choseiA(inp.salaryRev, inp.choseiEligible);
+  const chB = choseiB(salaryIncRaw - chA, pensionInc);
+  const choseiTotal = chA + chB;
+  const salaryInc = Math.max(0, salaryIncRaw - choseiTotal);
   const ichijiInc = Math.max(0, N(inp.ichijiAmount) - 500000) / 2;
   const totalIncome = salaryInc + N(inp.businessInc) + N(inp.realestateInc) + N(inp.dividendInc)
     + pensionInc + ichijiInc + N(inp.otherMiscInc);
@@ -473,7 +497,7 @@ function buildDerived(inp) {
   const otherDedIT = N(inp.otherDedIT);
   const otherDedRT = inp.otherDedRT === "" || inp.otherDedRT === null || inp.otherDedRT === undefined ? otherDedIT : N(inp.otherDedRT);
 
-  const common = N(inp.socialInsurance) + N(inp.ideco) + medical + N(inp.choseiInput);
+  const common = N(inp.socialInsurance) + N(inp.ideco) + medical;
   const dedIT = common + lifeIT + qIT + spouseIT.total + tokIT + fuyoIT + kisoIT + otherDedIT;
   const dedRT = common + lifeRT + qRT + spouseRT.total + tokRT + fuyoRT + kisoRT + otherDedRT;
 
@@ -495,7 +519,8 @@ function buildDerived(inp) {
   const housingRTcapRate = inp.housingEra === "tokutei" ? { rate: 0.07, cap: 136500 } : { rate: 0.05, cap: 97500 };
 
   return {
-    salaryInc, pensionInc, ichijiInc, totalIncome, medical,
+    salaryInc, salaryIncRaw, choseiA: chA, choseiB: chB, choseiTotal,
+    pensionInc, ichijiInc, totalIncome, medical,
     spouseIT, spouseRT, tokIT, tokRT, fuyoIT, fuyoRT, lifeIT, lifeRT, qIT, qRT,
     kisoIT, kisoRT, otherDedIT, otherDedRT, dedIT, dedRT, personalDiff,
     housingPotential, housingRTcapRate, hanteiDiff
@@ -596,6 +621,26 @@ $("housingDirectChk").addEventListener("change", () => {
   $("housingDirectWrap").style.display = $("housingDirectChk").checked ? "" : "none";
 });
 
+/* 所得金額調整控除の自動計算プレビュー（入力のたびに更新） */
+function syncChosei() {
+  const el = $("choseiPreview");
+  if (!el) return;
+  let d;
+  try { d = buildDerived(readInputs()); } catch (e) { return; }
+  if (d.choseiTotal > 0) {
+    const parts = [];
+    if (d.choseiA > 0) parts.push("給与850万円超の分 " + fmt(d.choseiA) + "円");
+    if (d.choseiB > 0) parts.push("給与と年金の両方がある分 " + fmt(d.choseiB) + "円");
+    el.textContent = "自動計算：" + fmt(d.choseiTotal) + "円（" + parts.join("＋") + "）を給与所得から差し引きます";
+  } else {
+    el.textContent = "自動計算：0円（対象外）";
+  }
+}
+document.querySelectorAll("input, select").forEach(el => {
+  el.addEventListener("input", syncChosei);
+  el.addEventListener("change", syncChosei);
+});
+
 function readInputs() {
   return {
     salaryRev: val("salaryRev"), businessInc: val("businessInc"), realestateInc: val("realestateInc"),
@@ -610,7 +655,7 @@ function readInputs() {
     lifeNewGen: val("lifeNewGen"), lifeOldGen: val("lifeOldGen"), lifeMed: val("lifeMed"),
     lifeNewPen: val("lifeNewPen"), lifeOldPen: val("lifeOldPen"),
     quake: val("quake"), quakeOldLong: val("quakeOldLong"),
-    choseiInput: val("choseiInput"),
+    choseiEligible: $("choseiEligible").checked,
     otherDedIT: $("otherDedIT").value === "" ? 0 : N($("otherDedIT").value),
     otherDedRT: $("otherDedRT").value === "" ? "" : N($("otherDedRT").value),
     medicalPaid: val("medicalPaid"), medicalRefund: val("medicalRefund"),
@@ -633,6 +678,7 @@ function clearAll() {
   ["fuyoIppan", "fuyoTokutei", "fuyoRojin", "fuyoDokyo"].forEach(id => { $(id).value = 0; });
   document.querySelector('input[name="hasSpouse"][value="no"]').checked = true;
   $("spouseElderly").checked = false;
+  $("choseiEligible").checked = false;
   $("housingDirectChk").checked = false; $("housingDirectWrap").style.display = "none";
   document.querySelector('input[name="method"][value="kakutei"]').checked = true;
   syncSpouse();
@@ -650,6 +696,19 @@ document.querySelectorAll("[data-sample]").forEach(btn => btn.addEventListener("
   $("calcBtn").click();
   window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
 }));
+
+/* 生命保険料控除の計算式テキスト（区分ごと・実際の金額入り） */
+function lifeBracketNewIT(a) { a = N(a); return a <= 20000 ? "支払額の全額" : a <= 40000 ? "支払額×1/2＋10,000円" : a <= 80000 ? "支払額×1/4＋20,000円" : "上限40,000円"; }
+function lifeBracketOldIT(a) { a = N(a); return a <= 25000 ? "支払額の全額" : a <= 50000 ? "支払額×1/2＋12,500円" : a <= 100000 ? "支払額×1/4＋25,000円" : "上限50,000円"; }
+function lifeBracketNewRT(a) { a = N(a); return a <= 12000 ? "支払額の全額" : a <= 32000 ? "支払額×1/2＋6,000円" : a <= 56000 ? "支払額×1/4＋14,000円" : "上限28,000円"; }
+function lifeBracketOldRT(a) { a = N(a); return a <= 15000 ? "支払額の全額" : a <= 40000 ? "支払額×1/2＋7,500円" : a <= 70000 ? "支払額×1/4＋17,500円" : "上限35,000円"; }
+function lifeCatText(newAmt, oldAmt, ded, bNew, bOld, cap) {
+  const n = N(newAmt), o = N(oldAmt);
+  if (n > 0 && o > 0) return "新 " + fmt(n) + "円・旧 " + fmt(o) + "円 → " + fmt(ded) + "円（新旧両方ある区分は、旧契約だけで計算した額と、新旧を合わせた額（上限" + fmt(cap) + "円）のうち大きい方）";
+  if (n > 0) return "支払 " + fmt(n) + "円 → " + fmt(ded) + "円（" + bNew(n) + "）";
+  if (o > 0) return "支払 " + fmt(o) + "円 → " + fmt(ded) + "円（" + bOld(o) + "）";
+  return "0円";
+}
 
 function row(label, v, note) {
   return "<tr><td>" + label + "</td><td>" + (v === null ? "―" : fmt(v) + " 円") + "</td>" +
@@ -712,7 +771,15 @@ $("calcBtn").addEventListener("click", () => {
   html += "<h2 style='margin-top:18px'>計算の根拠</h2>";
 
   html += "<details open><summary>① 所得の計算</summary><div class='in'><table><tbody>";
-  if (inp.salaryRev > 0) html += row("給与所得", der.salaryInc, "給与収入 " + fmt(inp.salaryRev) + " 円から給与所得控除を引いた金額（令和8年分）");
+  if (inp.salaryRev > 0) html += row("給与所得", der.salaryInc, der.choseiTotal > 0
+    ? "給与収入 " + fmt(inp.salaryRev) + " 円 － 給与所得控除 － 所得金額調整控除 " + fmt(der.choseiTotal) + " 円"
+    : "給与収入 " + fmt(inp.salaryRev) + " 円から給与所得控除を引いた金額（令和8年分）");
+  if (der.choseiTotal > 0) {
+    const chParts = [];
+    if (der.choseiA > 0) chParts.push("給与850万円超の分 ＝（給与収入（1,000万円が上限）－ 850万円）× 10% ＝ " + fmt(der.choseiA) + " 円");
+    if (der.choseiB > 0) chParts.push("給与と年金の両方がある分 ＝（給与所得（10万円が限度）＋ 年金雑所得（10万円が限度））－ 10万円 ＝ " + fmt(der.choseiB) + " 円");
+    html += row("所得金額調整控除", -der.choseiTotal, chParts.join("／"));
+  }
   if (inp.businessInc) html += row("事業所得", inp.businessInc, "");
   if (inp.realestateInc) html += row("不動産所得", inp.realestateInc, "");
   if (inp.dividendInc) html += row("配当所得", inp.dividendInc, "総合課税として計算");
@@ -734,10 +801,31 @@ $("calcBtn").addEventListener("click", () => {
   html += drow("特定親族特別控除", der.tokIT, der.tokRT);
   html += drow("扶養控除", der.fuyoIT, der.fuyoRT);
   html += drow("基礎控除", der.kisoIT, der.kisoRT);
-  if (inp.choseiInput) html += drow("所得金額調整控除", N(inp.choseiInput), N(inp.choseiInput));
   if (der.otherDedIT || der.otherDedRT) html += drow("その他の所得控除", der.otherDedIT, der.otherDedRT);
   html += "<tr class='total'><td>所得控除の合計</td><td>" + fmt(der.dedIT) + " 円</td><td>" + fmt(der.dedRT) + " 円</td></tr>";
   html += "</tbody></table>";
+  /* 変動する控除の計算式（実際の金額入り） */
+  const notes = [];
+  if (N(inp.socialInsurance) > 0) notes.push("社会保険料控除 ＝ 支払った社会保険料の全額 " + fmt(N(inp.socialInsurance)) + " 円（そのまま控除額になります）");
+  if (N(inp.ideco) > 0) notes.push("小規模企業共済等掛金控除 ＝ 支払った掛金の全額 " + fmt(N(inp.ideco)) + " 円");
+  if (N(inp.lifeNewGen) || N(inp.lifeOldGen) || N(inp.lifeMed) || N(inp.lifeNewPen) || N(inp.lifeOldPen)) {
+    const genIT = lifeCategoryIT(inp.lifeNewGen, inp.lifeOldGen), medIT = lifeNewIT(inp.lifeMed), penIT = lifeCategoryIT(inp.lifeNewPen, inp.lifeOldPen);
+    const genRT = lifeCategoryRT(inp.lifeNewGen, inp.lifeOldGen), medRT = Math.min(28000, lifeNewRT(inp.lifeMed)), penRT = lifeCategoryRT(inp.lifeNewPen, inp.lifeOldPen);
+    notes.push("生命保険料控除（所得税）：一般生命 " + lifeCatText(inp.lifeNewGen, inp.lifeOldGen, genIT, lifeBracketNewIT, lifeBracketOldIT, 40000)
+      + "／介護医療 " + lifeCatText(inp.lifeMed, 0, medIT, lifeBracketNewIT, lifeBracketOldIT, 40000)
+      + "／個人年金 " + lifeCatText(inp.lifeNewPen, inp.lifeOldPen, penIT, lifeBracketNewIT, lifeBracketOldIT, 40000)
+      + "。3区分の合計（上限120,000円）＝ " + fmt(der.lifeIT) + " 円");
+    notes.push("生命保険料控除（住民税）：一般生命 " + lifeCatText(inp.lifeNewGen, inp.lifeOldGen, genRT, lifeBracketNewRT, lifeBracketOldRT, 28000)
+      + "／介護医療 " + lifeCatText(inp.lifeMed, 0, medRT, lifeBracketNewRT, lifeBracketOldRT, 28000)
+      + "／個人年金 " + lifeCatText(inp.lifeNewPen, inp.lifeOldPen, penRT, lifeBracketNewRT, lifeBracketOldRT, 28000)
+      + "。合計の上限70,000円で、控除額は " + fmt(der.lifeRT) + " 円");
+  }
+  if (N(inp.quake) || N(inp.quakeOldLong)) {
+    notes.push("地震保険料控除（所得税）＝ 地震保険料の支払額 " + fmt(N(inp.quake)) + " 円（上限50,000円）＋ 旧長期損害保険料の控除額（支払額が10,000円以下は全額、20,000円以下は×1/2＋5,000円、それを超えると15,000円）。合計の上限50,000円で、控除額は " + fmt(der.qIT) + " 円");
+    notes.push("地震保険料控除（住民税）＝ 地震保険料の支払額×1/2（上限25,000円）＋ 旧長期損害保険料の控除額（支払額が5,000円以下は全額、15,000円以下は×1/2＋2,500円、それを超えると10,000円）。合計の上限25,000円で、控除額は " + fmt(der.qRT) + " 円");
+  }
+  notes.push("基礎控除の決まり方：所得税（令和8年分）は合計所得金額で段階的に変わり、489万円以下で104万円、655万円以下で67万円、1,000万円以下で62万円、2,350万円以下で62万円、2,400万円以下で48万円、2,450万円以下で32万円、2,500万円以下で16万円、それを超えると0円。住民税は2,400万円以下で43万円、2,450万円以下で29万円、2,500万円以下で15万円、それを超えると0円。あなたの合計所得金額は " + fmt(der.totalIncome) + " 円 → 所得税 " + fmt(der.kisoIT) + " 円・住民税 " + fmt(der.kisoRT) + " 円");
+  for (const t of notes) html += "<p class='small'>" + t + "</p>";
   html += "<p class='small'>医療費控除 ＝ 支払った医療費 " + fmt(N(inp.medicalPaid)) + " 円 － 補てん額 " + fmt(N(inp.medicalRefund)) + " 円 － 足切り額 " + fmt(Math.min(100000, Math.floor(der.totalIncome * 0.05))) + " 円（10万円と総所得金額等の5%のうち小さい方）。</p>";
   html += "</div></details>";
 
@@ -776,6 +864,7 @@ $("calcBtn").addEventListener("click", () => {
   res.style.display = "block";
 });
 syncSpouse();
+syncChosei();
 </script>
 </body>
 </html>
