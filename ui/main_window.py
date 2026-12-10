@@ -1961,7 +1961,12 @@ class MainWindow(QMainWindow):
             try:
                 painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
                 dpi = target_printer.resolution()
-                render_dpi = max(300, min(600, int(dpi) if dpi > 0 else 360))
+                # 印刷用画像の解像度は最大300dpiに抑える。600dpiだと
+                # A4横で約1億画素の巨大画像になり、一部のFAXドライバが
+                # 受け止めきれず送信に異常な時間がかかったり、相手先で
+                # 真っ白になったりする事例があったため（2026-12-02）。
+                # FAXは最大でも200dpi、紙の印刷でも300dpiで十分。
+                render_dpi = max(200, min(300, int(dpi) if dpi and dpi > 0 else 300))
                 scale = render_dpi / 72.0
 
                 for i, page_idx in enumerate(indices):
@@ -2024,11 +2029,25 @@ class MainWindow(QMainWindow):
                             draw_x = target_rect.left() + (target_rect.width() - draw_w) / 2.0
                             draw_y = target_rect.top()
 
-                    painter.drawImage(
-                        QRectF(draw_x, draw_y, draw_w, draw_h),
-                        qimg,
-                        QRectF(0.0, 0.0, float(qimg.width()), float(qimg.height())),
-                    )
+                    # 画像は横帯（512行ずつ）に分けて描く。1枚の巨大画像を
+                    # 丸ごと渡すと、ドライバによっては処理しきれずに
+                    # ページが抜け落ちることがあるため。
+                    band_h = 512
+                    img_h = qimg.height()
+                    src_y = 0
+                    while src_y < img_h:
+                        bh = min(band_h, img_h - src_y)
+                        painter.drawImage(
+                            QRectF(
+                                draw_x,
+                                draw_y + draw_h * (src_y / img_h),
+                                draw_w,
+                                draw_h * (bh / img_h),
+                            ),
+                            qimg,
+                            QRectF(0.0, float(src_y), float(qimg.width()), float(bh)),
+                        )
+                        src_y += bh
 
                 return len(indices)
             finally:
