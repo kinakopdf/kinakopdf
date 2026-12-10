@@ -927,6 +927,8 @@ class PerspectiveCorrectPageCommand(BaseCommand):
     def __init__(self, doc, page_idx, corrected_doc,
                  page_annotations, prev_page_idx, take_ownership=False):
         super().__init__()
+        if not (0 <= int(page_idx) < len(doc)):
+            raise ValueError(f"ページ番号が範囲外です: {page_idx}")
         self.page_idx = int(page_idx)
         self.prev_page_idx = prev_page_idx
         self.backup_doc = fitz.open()
@@ -1017,6 +1019,9 @@ class DeskewPagesCommand(BaseCommand):
     def __init__(self, doc, page_indices, deskewed_doc,
                  page_annotations, prev_page_idx, take_ownership=False):
         super().__init__()
+        for idx in page_indices:
+            if not (0 <= int(idx) < len(doc)):
+                raise ValueError(f"ページ番号が範囲外です: {idx}")
         self.page_indices = [int(i) for i in page_indices]
         self.prev_page_idx = prev_page_idx
         self.backup_doc = fitz.open()

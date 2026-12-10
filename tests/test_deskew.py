@@ -622,3 +622,21 @@ class TestRotatedCropBoxPage(unittest.TestCase):
                 out.close()
         finally:
             doc.close()
+
+
+class TestDeskewCommandRangeCheck(unittest.TestCase):
+    def test_out_of_range_page_index_raises(self):
+        from core.commands import DeskewPagesCommand
+
+        doc = fitz.open()
+        doc.new_page()
+        deskewed = fitz.open()
+        deskewed.new_page()
+        try:
+            with self.assertRaises(ValueError):
+                DeskewPagesCommand(doc, [0, 5], deskewed, {}, 0)
+            with self.assertRaises(ValueError):
+                DeskewPagesCommand(doc, [-1], deskewed, {}, 0)
+        finally:
+            doc.close()
+            deskewed.close()

@@ -118,6 +118,33 @@ class TestBuildCorrectedImagePageDoc(unittest.TestCase):
             build_corrected_image_page_doc(
                 img, [(0, 0), (100, 100), (100, 0), (0, 100)], 144.0)
 
+    def test_warp_perspective_rejects_bowtie_directly(self):
+        # 交差チェックは warp_perspective 本体に寄せたため、写真PDF化や
+        # レシート分割など warp を直接呼ぶ経路でも同じく弾かれる
+        from core.photo_to_pdf import warp_perspective
+
+        img, _ = _make_trapezoid_qimage()
+        with self.assertRaises(ValueError):
+            warp_perspective(img, [(0, 0), (100, 100), (100, 0), (0, 100)])
+
+
+class TestPerspectiveCommandRangeCheck(unittest.TestCase):
+    def test_out_of_range_page_idx_raises(self):
+        from core.commands import PerspectiveCorrectPageCommand
+
+        doc = fitz.open()
+        doc.new_page()
+        corrected = fitz.open()
+        corrected.new_page()
+        try:
+            with self.assertRaises(ValueError):
+                PerspectiveCorrectPageCommand(doc, 1, corrected, {}, 0)
+            with self.assertRaises(ValueError):
+                PerspectiveCorrectPageCommand(doc, -1, corrected, {}, 0)
+        finally:
+            doc.close()
+            corrected.close()
+
 
 class _WindowTestBase(unittest.TestCase):
     @classmethod

@@ -100,6 +100,11 @@ def warp_perspective(image: QImage, quad) -> QImage:
     if not quad or len(quad) != 4:
         raise ValueError("四隅が指定されていません。")
     tl, tr, br, bl = [(float(x), float(y)) for (x, y) in quad]
+    # 向かい合う辺同士が交わる四隅（蝶ネクタイ型）は、透視変換が
+    # 成功しても意味のない結果になるため、ここで弾く
+    if (_segments_cross(tl, tr, bl, br)
+            or _segments_cross(tr, br, tl, bl)):
+        raise ValueError("四隅が交差しています。書類の角に合わせ直してください。")
     out_w = max(1, int(round(max(_dist(tl, tr), _dist(bl, br)))))
     out_h = max(1, int(round(max(_dist(tl, bl), _dist(tr, br)))))
     src = QPolygonF([
@@ -411,13 +416,8 @@ def build_corrected_image_page_doc(image: QImage, quad, dpi: float,
     補正後のページは画像だけになり、文字データは残らない。
     戻り値の fitz.Document は呼び出し側が所有する。
     """
-    if quad and len(quad) == 4:
-        # 向かい合う辺同士が交わる四隅（蝶ネクタイ型）は、透視変換が
-        # 成功しても意味のない結果になるため、ここで弾く
-        pts = [(float(x), float(y)) for (x, y) in quad]
-        if (_segments_cross(pts[0], pts[1], pts[3], pts[2])
-                or _segments_cross(pts[1], pts[2], pts[0], pts[3])):
-            raise ValueError("四隅が交差しています。書類の角に合わせ直してください。")
+    # 四隅の自己交差（蝶ネクタイ型）チェックは warp_perspective 側で
+    # 行うため、ここでは個別に行わない（写真PDF化・レシート分割と共通）
     warped = warp_perspective(image, quad)
     data = qimage_to_jpeg_bytes(warped, quality=jpeg_quality)
     width_pt = warped.width() * 72.0 / float(dpi)

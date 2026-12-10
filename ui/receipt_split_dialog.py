@@ -352,6 +352,32 @@ class ReceiptSplitDialog(QDialog):
             self, "レシートPDFの保存先フォルダ")
         if not folder:
             return
+        # 保存前に、同名ファイルが既にある場合は上書きを確認する
+        # （枠を調整して再実行したときに、別件のレシートPDFを
+        # 黙って上書きしてしまわないため）
+        names = []
+        seq = 0
+        for page_info in self._pages:
+            editor = page_info.get("editor")
+            quads = editor.quads if editor is not None \
+                else page_info["quads"]
+            for _quad in quads:
+                seq += 1
+                names.append(f"{self._stem}_レシート{seq:03d}.pdf")
+        existing = [n for n in names if (Path(folder) / n).exists()]
+        if existing:
+            answer = QMessageBox.question(
+                self, "上書きの確認",
+                f"保存先に同じ名前のファイルが {len(existing)} 件あります。\n"
+                + "\n".join(existing[:5])
+                + ("\n…" if len(existing) > 5 else "")
+                + "\n\n上書きして保存しますか？",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         saved = []
         errors = []
