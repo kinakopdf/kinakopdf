@@ -154,6 +154,181 @@ class TestScrollDisplay(unittest.TestCase):
         rect_after = self.viewer._scroll_page_rects[0]
         self.assertGreater(rect_after.width(), rect_after.height())
 
+    def test_scroll_pixmap_includes_annotations(self):
+        # スクロール表示のページ画像に、自分で付けた注釈（マーカー）が
+        # 描き込まれて見えること。
+        self.viewer.set_scroll_mode(True)
+        target_w = int(self.viewer._scroll_page_rects[0].width())
+        plain = self.viewer._render_scroll_page_pixmap(0, target_w).toImage()
+        self.viewer.page_annotations[0] = [
+            {
+                "type": "highlight",
+                "rect": (100.0, 100.0, 400.0, 200.0),
+                "color": (1.0, 0.85, 0.0),
+                "opacity": 0.45,
+            }
+        ]
+        marked = self.viewer._render_scroll_page_pixmap(0, target_w).toImage()
+        self.assertEqual(plain.size(), marked.size())
+        self.assertNotEqual(plain, marked)
+
+    def test_scroll_search_highlights_use_scroll_coordinates(self):
+        # 検索ハイライトが、ヒットしたページのスクロール矩形の中に
+        # 描かれること（1ページ表示用の座標で描かれないこと）。
+        self.viewer.set_scroll_mode(True)
+        count = self.viewer.perform_text_search("page")
+        self.assertEqual(count, 4)
+        self._app.processEvents()
+        group = self.viewer.search_highlight_group
+        self.assertIsNotNone(group)
+        children = group.childItems()
+        self.assertEqual(len(children), 4)
+        for entry, item in zip(self.viewer.search_results, children):
+            page_rect = self.viewer._scroll_page_rects[entry["page_idx"]]
+            center = item.sceneBoundingRect().center()
+            self.assertTrue(
+                page_rect.adjusted(-12, -12, 12, 12).contains(center),
+                f"page {entry['page_idx']} のハイライト中心 {center} が "
+                f"ページ矩形 {page_rect} の外にある",
+            )
+
+    def test_scroll_go_to_search_result_keeps_scroll_mode(self):
+        self.viewer.set_scroll_mode(True)
+        self.viewer.perform_text_search("page")
+        self.viewer.go_to_search_result(3)
+        self._app.processEvents()
+        self.assertTrue(self.viewer.scroll_mode)
+        self.assertEqual(self.viewer.current_page_idx, 3)
+
+    def test_add_highlights_in_scroll_rect_single_page(self):
+        from PyQt6.QtCore import QRectF
+
+        self.viewer.set_scroll_mode(True)
+        rect = self.viewer._scroll_page_rects[1]
+        drag = QRectF(
+            rect.x() + rect.width() * 0.2,
+            rect.y() + rect.height() * 0.2,
+            rect.width() * 0.5,
+            rect.height() * 0.2,
+        )
+        added = self.viewer._add_highlights_in_scroll_rect(drag)
+        self.assertEqual(added, 1)
+        anns = self.viewer.page_annotations.get(1, [])
+        self.assertEqual(len(anns), 1)
+        self.assertEqual(anns[0]["type"], "highlight")
+        raw = fitz.Rect(anns[0]["rect"])
+        page_rect = self.doc[1].rect
+        self.assertTrue(page_rect.contains(raw))
+        # Undoで取り消せること
+        self.viewer.history.undo(self.viewer)
+        self.assertEqual(len(self.viewer.page_annotations.get(1, [])), 0)
+
+    def test_add_highlights_in_scroll_rect_spanning_pages(self):
+        from PyQt6.QtCore import QRectF
+
+        self.viewer.set_scroll_mode(True)
+        r0 = self.viewer._scroll_page_rects[0]
+        r1 = self.viewer._scroll_page_rects[1]
+        drag = QRectF(
+            r0.x() + 50,
+            r0.bottom() - 40,
+            200,
+            (r1.y() + 40) - (r0.bottom() - 40),
+        )
+        added = self.viewer._add_highlights_in_scroll_rect(drag)
+        self.assertEqual(added, 2)
+        self.assertEqual(len(self.viewer.page_annotations.get(0, [])), 1)
+        self.assertEqual(len(self.viewer.page_annotations.get(1, [])), 1)
+        # 1回の Undo で両ページ分が取り消せること
+        self.viewer.history.undo(self.viewer)
+        self.assertEqual(len(self.viewer.page_annotations.get(0, [])), 0)
+        self.assertEqual(len(self.viewer.page_annotations.get(1, [])), 0)
+
+    def test_erase_scroll_highlight_at(self):
+        from PyQt6.QtCore import QRectF
+
+        self.viewer.set_scroll_mode(True)
+        rect = self.viewer._scroll_page_rects[0]
+        drag = QRectF(
+            rect.x() + rect.width() * 0.2,
+            rect.y() + rect.height() * 0.2,
+            rect.width() * 0.5,
+            rect.height() * 0.2,
+        )
+        self.viewer._add_highlights_in_scroll_rect(drag)
+        self.assertEqual(len(self.viewer.page_annotations.get(0, [])), 1)
+        self.assertTrue(self.viewer._erase_scroll_highlight_at(drag.center()))
+        self.assertEqual(len(self.viewer.page_annotations.get(0, [])), 0)
+        # 何もない場所では消去しない
+        from PyQt6.QtCore import QPointF
+
+        far = rect.bottomRight() - QPointF(5, 5)
+        self.assertFalse(self.viewer._erase_scroll_highlight_at(far))
+
+
+class TestScrollModeTransitions(unittest.TestCase):
+    """スクロール表示と編集モードの切り替え（MainWindow側）。"""
+
+    @classmethod
+    def setUpClass(cls):
+        from PyQt6.QtWidgets import QApplication
+
+        cls._app = QApplication.instance() or QApplication([])
+        from ui.main_window import MainWindow
+
+        cls._window_cls = MainWindow
+
+    def setUp(self):
+        import tempfile
+
+        self.doc = _make_doc([(595, 842), (595, 842)])
+        fd, self.path = tempfile.mkstemp(suffix=".pdf")
+        os.close(fd)
+        self.doc.save(self.path)
+        self.window = self._window_cls()
+        self.window.show()
+        self.window.viewer.load_pdf(fitz.open(self.path), 0)
+        self._app.processEvents()
+
+    def tearDown(self):
+        self.window.close()
+        if not self.doc.is_closed:
+            self.doc.close()
+        if os.path.exists(self.path):
+            os.unlink(self.path)
+        self._app.processEvents()
+
+    def test_highlight_mode_keeps_scroll_mode(self):
+        v = self.window.viewer
+        v.set_scroll_mode(True)
+        self.window.set_mode("highlight")
+        self.assertTrue(v.scroll_mode)
+        self.assertEqual(v.mode, "highlight")
+
+    def test_other_edit_mode_exits_scroll_mode(self):
+        v = self.window.viewer
+        v.set_scroll_mode(True)
+        self.window.set_mode("draw")
+        self.assertFalse(v.scroll_mode)
+        self.assertEqual(v.mode, "draw")
+
+    def test_entering_scroll_resets_edit_mode_to_view(self):
+        v = self.window.viewer
+        self.window.set_mode("draw")
+        self.assertEqual(v.mode, "draw")
+        self.window.act_scroll_mode.setChecked(True)
+        self.window.toggle_scroll_mode()
+        self.assertTrue(v.scroll_mode)
+        self.assertEqual(v.mode, "view")
+
+    def test_entering_scroll_keeps_highlight_mode(self):
+        v = self.window.viewer
+        self.window.set_mode("highlight")
+        self.window.act_scroll_mode.setChecked(True)
+        self.window.toggle_scroll_mode()
+        self.assertTrue(v.scroll_mode)
+        self.assertEqual(v.mode, "highlight")
+
 
 class TestCoverToggle(unittest.TestCase):
     """全画面見開きの表紙の有無。"""

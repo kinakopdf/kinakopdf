@@ -424,7 +424,7 @@ class MainWindow(QMainWindow):
         self.act_scroll_mode = QAction("📜 スクロール表示", self)
         self.act_scroll_mode.triggered.connect(self.toggle_scroll_mode)
         self.act_scroll_mode.setCheckable(True)
-        self.act_scroll_mode.setToolTip("通常画面でページを上下スクロールして表示します（ダブルクリックで1ページ表示に戻ります）")
+        self.act_scroll_mode.setToolTip("通常画面でページを上下スクロールして表示します（マーカーはそのまま引けます。ダブルクリックで1ページ表示に戻ります）")
         self._register_movable(
             "scroll", self.act_scroll_mode, "📜 スクロール表示", "bar",
             top_toolbar, "scroll_sep",
@@ -1065,6 +1065,11 @@ class MainWindow(QMainWindow):
     def toggle_scroll_mode(self):
         """ツールバーの「📜 スクロール表示」ボタンで通常画面の表示を切り替える"""
         self.viewer.set_scroll_mode(self.act_scroll_mode.isChecked())
+        # スクロール表示で使えるのは閲覧とマーカーだけ。それ以外の編集
+        # モードのまま入ると「ボタンは押されているのに使えない」状態に
+        # なるため、閲覧モードへ戻す。
+        if self.viewer.scroll_mode and self.viewer.mode not in ("view", "highlight"):
+            self.set_mode("view")
 
     def _sync_scroll_action(self, on: bool):
         if hasattr(self, "act_scroll_mode"):
@@ -1073,8 +1078,10 @@ class MainWindow(QMainWindow):
             self.act_scroll_mode.blockSignals(False)
 
     def set_mode(self, mode):
-        # スクロール表示中に編集モードを選んだら、1ページ表示に戻って編集できるようにする。
-        if mode != "view" and self.viewer.scroll_mode:
+        # スクロール表示中に編集モードを選んだら、1ページ表示に戻って編集
+        # できるようにする。ただしマーカーだけはスクロール表示のまま使える
+        # ので、スクロール表示を維持する。
+        if mode not in ("view", "highlight") and self.viewer.scroll_mode:
             self.viewer.set_scroll_mode(False)
         # 折りたたみモードのボタンを押したとき、すでに折りたたみ帯がある
         # ページでは、ボタンが折りたたみ表示のON/OFF切り替えになる。
