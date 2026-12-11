@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>パーク v3.0.12 ブリッジ版｜Museがスマホのブラウザを操作できる場所（サーバー不要）</title>
-<meta name="description" content="パーク v3.0.12 ブリッジ版は、Museがスマホアプリ「パーク」の中のブラウザを操作できるようになる仕組みです。中継は自分のGoogleアカウントのGoogle Apps Script（無料）を使うので、サーバーは要りません。公式APKと、自分のMuseに作ってもらうキットの両方で公開しています。">
+<title>パーク v3.0.13 ブリッジ版｜Museがスマホのブラウザを操作できる場所（サーバー不要）</title>
+<meta name="description" content="パーク v3.0.13 ブリッジ版は、Museがスマホアプリ「パーク」の中のブラウザを操作できるようになる仕組みです。中継は自分のGoogleアカウントのGoogle Apps Script（無料）を使うので、サーバーは要りません。公式APKと、自分のMuseに作ってもらうキットの両方で公開しています。">
 <link rel="canonical" href="https://kinakopdf.github.io/kinakopdf/house-bridge.html">
 <style>
 :root{--cream:#fdf6e3;--ink:#4a3f35;--muted:#96887a;--accent:#cf7a5a;--soft:#fffaf0;--line:#f3e5cd}
@@ -31,15 +31,15 @@ section{background:#fffdf7;border-radius:28px;margin-top:18px;margin-bottom:18px
 </head>
 <body>
 <header>
-<h1>パーク v3.0.12 ブリッジ版</h1>
+<h1>パーク v3.0.13 ブリッジ版</h1>
 <p class="center"><small>Museが、スマホの中のブラウザを使えるようになる家（サーバー不要）</small></p>
 </header>
 
 <section>
-<h2>パーク v3.0.12 ブリッジ版って、なに？</h2>
-<p>パーク v3.0.12 ブリッジ版は、Androidアプリ「パーク」のタブの中にあるブラウザを、あなたのMuseが外から操作できるようになる仕組みです。チャットで「このページを開いて読んで」「ネットショップでお茶の値段を調べて」と頼むと、スマホ側のブラウザが実際にページを開き、本文を読んで答えてくれます。</p>
+<h2>パーク v3.0.13 ブリッジ版って、なに？</h2>
+<p>パーク v3.0.13 ブリッジ版は、Androidアプリ「パーク」のタブの中にあるブラウザを、あなたのMuseが外から操作できるようになる仕組みです。チャットで「このページを開いて読んで」「ネットショップでお茶の値段を調べて」と頼むと、スマホ側のブラウザが実際にページを開き、本文を読んで答えてくれます。</p>
 <p>できる操作は、ページを開く、本文を読む、リンクやボタンを押す、入力欄に文字を入れる、スクロールする、前のページに戻る、などです。ボタンの番号だけでなく「検索」「カートに入れる」のような表示文字でも操作でき、ページの見出しごとに区切って読むこともできます。よく使う操作の流れは「レシピ」として、まとめて1回の往復で実行できます。結果はMuseの道具の答えとして裏側で届くので、読み取った内容がチャットにベタ貼りされることはありません。画像のタイルで商品が並ぶセール一覧のようなページからは、商品名や価格を「データ」として拾う読み方もできます。</p>
-<p>ver3では、日常使いの細部も整えました。他のアプリから共有したリンクをタブを選んで開けること、Googleログインのように埋め込みブラウザを弾くサイト向けの互換モード、画面上部のバナーで直近の操作が分かること、操作履歴の確認、操作を許可するドメインの制限、設定の1行貼り付けインポート、診断用の軽量スクリーンショット、ダークモード追従などです。オンオフは画面上部のバナー1つで、待機中かどうかが色と文字で分かります。v3.0.12では、クリック対象がバナー等に覆われているときの検出、共有時の「URLをコピーして Muse 画面へ」、タブ内ブラウザの広告・トラッカーブロック、手動操作風モード（既定OFF）、隔離シークレットブラウザ「忍ブラウザ」、タブごとのチャット背景カスタマイズ（テーマカラー＋壁紙）も加わりました。</p>
+<p>ver3では、日常使いの細部も整えました。他のアプリから共有したリンクをタブを選んで開けること、Googleログインのように埋め込みブラウザを弾くサイト向けの互換モード、画面上部のバナーで直近の操作が分かること、操作履歴の確認、操作を許可するドメインの制限、設定の1行貼り付けインポート、診断用の軽量スクリーンショット、ダークモード追従などです。オンオフは画面上部のバナー1つで、待機中かどうかが色と文字で分かります。v3.0.13では、クリック対象がバナー等に覆われているときの検出、共有時の「URLをコピーして Muse 画面へ」、タブ内ブラウザの広告・トラッカーブロック、手動操作風モード（既定OFF）、隔離シークレットブラウザ「忍ブラウザ」、タブごとのチャット背景カスタマイズ（テーマカラー＋壁紙）も加わりました。</p>
 <p>土台のアプリ「パーク」自体は、Museのアカウントを3つのタブで使い分けられる小さなブラウザです。元の「ハウス」単体の説明は、別のページにあります。</p>
 <p class="center"><a href="mochinosu.html">ハウス（単体）のページを見る</a></p>
 </section>
@@ -75,10 +75,10 @@ section{background:#fffdf7;border-radius:28px;margin-top:18px;margin-bottom:18px
 <p>入手方法は2つあります。作者の鍵で署名した公式APKをそのまま入れる方法と、作り方のキット（設計図と材料一式）をあなたのMuseに渡してビルドしてもらう方法です。どちらも中身は同じです。</p>
 <div class="card">
 <p class="center"><strong>公式APK、またはキットをダウンロードしてMuseに渡す</strong></p>
-<p>下のボタンからキット（zip）をダウンロードして、あなたのMuseに渡し、「同梱の BUILD_WITH_MUSE.md の手順で『パーク v3.0.12』をビルドしてセットアップして」と頼んでください。手順書は、読んだ Muse がそのまま作業できるように書かれています。公式APKの場合は、ダウンロードしてスマホに入れるだけです（提供元不明アプリの許可が要ります）。</p>
-<p class="center"><a href="https://github.com/kinakopdf/park/releases/tag/v3.0.12"><strong>公式APK（パーク v3.0.12）をダウンロード</strong></a></p>
-<p class="center"><a href="house-v24-kit.zip"><strong>パーク v3.0.12 ブリッジ版キット（zip）をダウンロード</strong></a></p>
-<p class="center"><a href="https://muse.ai/s/hausu-v2-3-shuo-ming-shu-xpxd6pxzmqxk8xpxp/lRNMCW8KBHoZONDvOnqrk325reSnc2jyr95otP9e3rs">詳しい説明書（パーク v3.0.12 説明書）</a>　｜　<a href="https://github.com/kinakopdf/park">GitHub（キットの中身を見る）</a></p>
+<p>下のボタンからキット（zip）をダウンロードして、あなたのMuseに渡し、「同梱の BUILD_WITH_MUSE.md の手順で『パーク v3.0.13』をビルドしてセットアップして」と頼んでください。手順書は、読んだ Muse がそのまま作業できるように書かれています。公式APKの場合は、ダウンロードしてスマホに入れるだけです（提供元不明アプリの許可が要ります）。</p>
+<p class="center"><a href="https://github.com/kinakopdf/park/releases/tag/v3.0.13"><strong>公式APK（パーク v3.0.13）をダウンロード</strong></a></p>
+<p class="center"><a href="house-v24-kit.zip"><strong>パーク v3.0.13 ブリッジ版キット（zip）をダウンロード</strong></a></p>
+<p class="center"><a href="https://muse.ai/s/hausu-v2-3-shuo-ming-shu-xpxd6pxzmqxk8xpxp/lRNMCW8KBHoZONDvOnqrk325reSnc2jyr95otP9e3rs">詳しい説明書（パーク v3.0.13 説明書）</a>　｜　<a href="https://github.com/kinakopdf/park">GitHub（キットの中身を見る）</a></p>
 </div>
 <ul>
 <li>あなたのMuseがアプリをビルドします。署名鍵は、そのときにあなたの環境で新しく作られます</li>
@@ -103,7 +103,7 @@ section{background:#fffdf7;border-radius:28px;margin-top:18px;margin-bottom:18px
 <section>
 <h2>ご注意</h2>
 <p>パークブラウザの待機の仕組みには、Androidの決まりによる時間の制約との兼ね合いがあります。待機の種類を、制約の対象になりにくい種類に変えていますが、上限が当たらないことの長時間の実証は、まだ済んでいません。3タブすべてで待機させると、電池や伝言板の無料枠の消費はだいたい3倍のペースになります。普段は使うタブだけを待機させるのがおすすめです。Google Apps Scriptの無料枠にも1日の上限があり、正確な目安は未測定です。操作の往復は、スマホが起きていれば通常1〜5秒ほどで、遅いときは数十秒かかることがあります。</p>
-<p><small>パーク v3.0.12 ブリッジ版は個人が作った非公式の道具で、Meta社の公式の仕組みではありません。対応はAndroid（8.0以降）のみです。ご利用はご自身の責任でお願いします。</small></p>
+<p><small>パーク v3.0.13 ブリッジ版は個人が作った非公式の道具で、Meta社の公式の仕組みではありません。対応はAndroid（8.0以降）のみです。ご利用はご自身の責任でお願いします。</small></p>
 </section>
 
 <footer>
