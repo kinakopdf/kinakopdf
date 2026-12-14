@@ -2037,6 +2037,9 @@ class MainWindow(QMainWindow):
                     src_y = 0
                     while src_y < img_h:
                         bh = min(band_h, img_h - src_y)
+                        # 帯ごとに小画像を切り出して描く（全体＋部分矩形指定だと
+                        # 環境によって帯の切り出し位置がずれることがあるため）
+                        band_img = qimg.copy(0, src_y, qimg.width(), bh)
                         painter.drawImage(
                             QRectF(
                                 draw_x,
@@ -2044,8 +2047,7 @@ class MainWindow(QMainWindow):
                                 draw_w,
                                 draw_h * (bh / img_h),
                             ),
-                            qimg,
-                            QRectF(0.0, float(src_y), float(qimg.width()), float(bh)),
+                            band_img,
                         )
                         src_y += bh
 

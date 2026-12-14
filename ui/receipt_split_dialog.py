@@ -238,7 +238,7 @@ class ReceiptSplitDialog(QDialog):
 
     def __init__(self, parent, doc, source_stem=""):
         super().__init__(parent)
-        self.setWindowTitle("レシート分割（多機能版）")
+        self.setWindowTitle("レシート分割")
         self.resize(780, 860)
         self._doc = doc
         self._stem = source_stem or "スキャン"

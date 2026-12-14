@@ -88,15 +88,12 @@ def _dist(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
-def warp_perspective(image: QImage, quad) -> QImage:
-    """四隅で指定した領域を透視変換で長方形に切り抜く。
+def validate_perspective_quad(quad):
+    """台形補正の四隅が透視変換に使える形か検証する（不正なら ValueError）。
 
-    quad は [(x, y), ...] の4点で、左上・右上・右下・左下の順（画像座標）。
-    出力サイズは、上下辺の平均ではなく長い方の辺に合わせる。
-    四隅が不正（自己交差など）な場合は ValueError。
+    warp_perspective() と同じ検証で、ダイアログが閉じる前に
+    呼ぶことで、調整中の四隅を失わずに警告だけ出せる。
     """
-    if image is None or image.isNull():
-        raise ValueError("画像がありません。")
     if not quad or len(quad) != 4:
         raise ValueError("四隅が指定されていません。")
     tl, tr, br, bl = [(float(x), float(y)) for (x, y) in quad]
@@ -115,6 +112,27 @@ def warp_perspective(image: QImage, quad) -> QImage:
     transform = QTransform()
     if not QTransform.quadToQuad(src, dst, transform):
         raise ValueError("四隅の形が不正なため、補正できませんでした。")
+    return tl, tr, br, bl, out_w, out_h
+
+
+def warp_perspective(image: QImage, quad) -> QImage:
+    """四隅で指定した領域を透視変換で長方形に切り抜く。
+
+    quad は [(x, y), ...] の4点で、左上・右上・右下・左下の順（画像座標）。
+    出力サイズは、上下辺の平均ではなく長い方の辺に合わせる。
+    四隅が不正（自己交差など）な場合は ValueError。
+    """
+    if image is None or image.isNull():
+        raise ValueError("画像がありません。")
+    tl, tr, br, bl, out_w, out_h = validate_perspective_quad(quad)
+    src = QPolygonF([
+        QPointF(*tl), QPointF(*tr), QPointF(*br), QPointF(*bl)])
+    dst = QPolygonF([
+        QPointF(0, 0), QPointF(out_w, 0),
+        QPointF(out_w, out_h), QPointF(0, out_h)])
+    transform = QTransform()
+    # 検証済みなのでここは必ず成功する
+    QTransform.quadToQuad(src, dst, transform)
     out = QImage(out_w, out_h, QImage.Format.Format_RGB32)
     out.fill(QColor(255, 255, 255))
     painter = QPainter(out)

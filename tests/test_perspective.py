@@ -388,6 +388,41 @@ class TestPerspectiveDialogSmoke(_WindowTestBase):
             dialog.close()
             dialog.dispose()
 
+    def test_accept_with_bowtie_quad_warns_and_stays_open(self):
+        """四隅が交差（蝶ネクタイ型）のまま「補正する」を押すと警告が出て
+        ダイアログが閉じないこと（調整が失われないこと）。"""
+        from PyQt6.QtWidgets import QDialog, QMessageBox
+
+        from ui.perspective_dialog import PerspectiveCorrectionDialog
+
+        src = self._write_pdf("plain.pdf", ["ONLY_TEXT"])
+        self._open(src)
+        viewer = self.window.viewer
+
+        dialog = PerspectiveCorrectionDialog(
+            self.window, viewer.current_pdf, 0, viewer.page_annotations)
+        try:
+            dialog.show()
+            self._app.processEvents()
+            # 四隅を蝶ネクタイ型（対角が交差）に差し替える
+            w, h = dialog._image.width(), dialog._image.height()
+            bowtie = [(0.0, 0.0), (float(w), float(h)),
+                      (float(w), 0.0), (0.0, float(h))]
+            dialog.preview.set_image(dialog._image, bowtie)
+            self._app.processEvents()
+
+            with mock.patch.object(
+                    QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok
+            ) as warn:
+                dialog.accept()
+            warn.assert_called_once()
+            self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            # 四隅はそのまま残り、再調整できる
+            self.assertEqual(dialog.quad, bowtie)
+        finally:
+            dialog.close()
+            dialog.dispose()
+
 
 class TestPageManagerPerspectiveWiring(_WindowTestBase):
     def test_perspective_correct_page_via_page_manager(self):

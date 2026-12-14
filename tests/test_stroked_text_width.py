@@ -113,6 +113,70 @@ class TestStrokedWidthRepairIntegration(unittest.TestCase):
         finally:
             doc.close()
 
+    def test_repair_does_not_leak_width_to_following_rule(self):
+        """BT...ET の直後に線幅指定なしで描かれる太罫線の幅が保たれること。
+
+        q ... Q で囲まれていない縁取り文字ブロックの直後で、罫線が
+        w を指定せずに描かれる場合、修復で BT 先頭へ挿入した線幅
+        （0.2）が ET の後まで残って罫線が細く化けてはならない。
+        罫線の幅は、BT の前に設定されていた 4 のまま保たれること。
+
+        組み直し後のストリームは指示書のモデル（0.2 w が落ちた形）で
+        与え、_capture/_repair を直接検証する。
+        """
+        from core.pdf_engine import (
+            _capture_stroked_text_blocks,
+            _repair_stroked_text_widths,
+        )
+
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        try:
+            page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
+            page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
+            page.insert_text(fitz.Point(50, 240), "KEEP", fontsize=12)
+            xrefs = page.get_contents()
+            original = (
+                b"4 w 40 812 m 550 812 l S\n"
+                b"0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET\n"
+                b"40 642 m 550 642 l S\n"
+                b"BT /helv 12 Tf 1 0 0 1 50 702 Tm (DELETE_ME) Tj ET\n"
+                b"BT /helv 12 Tf 1 0 0 1 50 602 Tm (KEEP) Tj ET\n"
+            )
+            doc.update_stream(xrefs[0], original)
+            for x in xrefs[1:]:
+                doc.update_stream(x, b"")
+            before_blocks = _capture_stroked_text_blocks(page)
+            self.assertEqual(len(before_blocks), 1)
+            self.assertAlmostEqual(before_blocks[0]["width"], 0.2)
+
+            # 組み直し後のストリーム：0.2 w が落ち、BT...ET は
+            # q ... Q で囲まれていない形
+            rebuilt = (
+                b"q 4 w 40 812 m 550 812 l S "
+                b"BT/helv 20 Tf 2 Tr 50 762 TD (HEADING)Tj ET "
+                b"40 642 m 550 642 l S "
+                b"BT/helv 12 Tf 50 602 TD (KEEP)Tj ET Q"
+            )
+            doc.update_stream(xrefs[0], rebuilt)
+            for x in xrefs[1:]:
+                doc.update_stream(x, b"")
+            _repair_stroked_text_widths(page, before_blocks)
+
+            # 見出しの線幅は 0.2 のまま
+            data = b"\n".join(doc.xref_stream(x) for x in page.get_contents())
+            blocks = _collect_stroked_text_blocks(data)
+            self.assertEqual(len(blocks), 1)
+            self.assertAlmostEqual(blocks[0]["width"], 0.2)
+
+            # BT の前で設定されていた太罫線（4 w）と同じ太さで
+            # 後続の罫線が描かれていること
+            rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
+            rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
+            self.assertGreater(rule2, rule1 * 0.8)
+        finally:
+            doc.close()
+
 
 if __name__ == "__main__":
     unittest.main()

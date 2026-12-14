@@ -31,7 +31,7 @@ jobs:
         run: |
           python -m unittest tests.test_core_logic -v
           python -m unittest tests.test_ndl_ocr -v
-          python -m unittest tests.test_deskew tests.test_merge_pages tests.test_perspective tests.test_photo_to_pdf tests.test_receipt_split -v
+          python -m unittest tests.test_deskew tests.test_merge_pages tests.test_perspective tests.test_photo_to_pdf tests.test_receipt_split tests.test_stroked_text_width -v
         env:
           QT_QPA_PLATFORM: offscreen
       - name: Stage NDLOCR-Lite models and config

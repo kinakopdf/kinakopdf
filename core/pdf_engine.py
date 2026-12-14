@@ -159,9 +159,13 @@ def _scan_content_tokens(data):
 def _collect_stroked_text_blocks(data):
     """Tr != 0 を使うテキストブロックを出現順に集める。
 
-    各要素: {"font", "size", "pos", "width", "bt_end"}
+    各要素: {"font", "size", "pos", "width", "bt_end",
+             "et_end", "width_at_et", "has_inner_w"}
     pos はブロック内の最初の Td/TD の移動量（なければ Tm の平行移動分）。
     width は Tr 実行時点の有効線幅。
+    et_end は ET トークンの終了位置、width_at_et は ET 時点の有効線幅、
+    has_inner_w は BT〜ET 内で w が実行されたかどうか（修復で挿入した
+    線幅がブロック外へ漏れるのを防ぐために使う）。
     """
     blocks = []
     width = 1.0
@@ -182,14 +186,19 @@ def _collect_stroked_text_blocks(data):
         elif op == "w":
             if operands and operands[-1][0] == "num":
                 width = operands[-1][1]
+                if cur is not None:
+                    cur["has_inner_w"] = True
         elif op == "BT":
             cur = {"font": font_name, "size": font_size, "pos": None,
-                   "pos_tm": None, "width": None, "tr": 0.0, "bt_end": end}
+                   "pos_tm": None, "width": None, "tr": 0.0, "bt_end": end,
+                   "et_end": None, "width_at_et": None, "has_inner_w": False}
         elif op == "ET":
             if cur is not None and cur["tr"]:
                 if cur["pos"] is None:
                     cur["pos"] = cur["pos_tm"]
                 del cur["pos_tm"]
+                cur["et_end"] = end
+                cur["width_at_et"] = width
                 blocks.append(cur)
             cur = None
         elif op == "Tf":
@@ -226,7 +235,7 @@ def _capture_stroked_text_blocks(page):
         xrefs = page.get_contents()
         if not xrefs:
             return []
-        data = b"".join(doc.xref_stream(x) for x in xrefs)
+        data = b"\n".join(doc.xref_stream(x) for x in xrefs)
         return _collect_stroked_text_blocks(data)
     except Exception:
         return []
@@ -263,7 +272,7 @@ def _repair_stroked_text_widths(page, before_blocks):
         xrefs = page.get_contents()
         if not xrefs:
             return
-        data = b"".join(doc.xref_stream(x) for x in xrefs)
+        data = b"\n".join(doc.xref_stream(x) for x in xrefs)
         after_blocks = _collect_stroked_text_blocks(data)
         if not after_blocks or len(after_blocks) > len(before_blocks):
             return
@@ -283,6 +292,21 @@ def _repair_stroked_text_widths(page, before_blocks):
             if w is None or not (0.0 <= w <= 100.0):
                 return
             inserts.append((after["bt_end"], f" {w:.6g} w".encode("latin-1")))
+            # BT の外で設定された線幅を復元する場合、その線幅は ET の
+            # 後にも残ってしまう（q ... Q で囲まれていないため）。
+            # ブロック内で w が実行されておらず、ET 時点の線幅が復元値と
+            # 違う場合は、ET の直後に元の線幅を挿入して後続の罫線等が
+            # 細く化けないようにする。
+            width_at_et = after.get("width_at_et")
+            if (
+                not after.get("has_inner_w")
+                and width_at_et is not None
+                and after.get("et_end") is not None
+                and abs(width_at_et - w) > 1e-6
+            ):
+                inserts.append(
+                    (after["et_end"], f" {width_at_et:.6g} w".encode("latin-1"))
+                )
         for pos, payload in sorted(inserts, reverse=True):
             data = data[:pos] + payload + data[pos:]
         doc.update_stream(xrefs[0], data)
