@@ -75,6 +75,33 @@ class TestCollectStrokedBlocks(unittest.TestCase):
         self.assertAlmostEqual(blocks[0]["width"], 0.5)
 
 
+def _make_flat_leak_doc():
+    """平坦なストリームで、見出しの直後に線幅指定なしの太罫線があるPDF。
+
+    ドライバ出力風に q ... Q で囲まず、1本のストリームに直書きする。
+    罫線1（4 w）→ 見出し（0.2 w + 2 Tr）→ 罫線2（w 指定なし）→
+    DELETE_ME → KEEP の順。罫線2は、見出しの前で設定された 4 の
+    線幅を引き継いで描かれるのが正しい。
+    """
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
+    page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
+    page.insert_text(fitz.Point(50, 240), "KEEP", fontsize=12)
+    xrefs = page.get_contents()
+    original = (
+        b"4 w 40 812 m 550 812 l S\n"
+        b"0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET\n"
+        b"40 642 m 550 642 l S\n"
+        b"BT /helv 12 Tf 1 0 0 1 50 702 Tm (DELETE_ME) Tj ET\n"
+        b"BT /helv 12 Tf 1 0 0 1 50 602 Tm (KEEP) Tj ET\n"
+    )
+    doc.update_stream(xrefs[0], original)
+    for x in xrefs[1:]:
+        doc.update_stream(x, b"")
+    return doc, page
+
+
 class TestStrokedWidthRepairIntegration(unittest.TestCase):
     def test_delete_preserves_heading_stroke_width(self):
         doc, page = _make_stroked_doc()
@@ -129,29 +156,15 @@ class TestStrokedWidthRepairIntegration(unittest.TestCase):
             _repair_stroked_text_widths,
         )
 
-        doc = fitz.open()
-        page = doc.new_page(width=595, height=842)
+        doc, page = _make_flat_leak_doc()
         try:
-            page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
-            page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
-            page.insert_text(fitz.Point(50, 240), "KEEP", fontsize=12)
-            xrefs = page.get_contents()
-            original = (
-                b"4 w 40 812 m 550 812 l S\n"
-                b"0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET\n"
-                b"40 642 m 550 642 l S\n"
-                b"BT /helv 12 Tf 1 0 0 1 50 702 Tm (DELETE_ME) Tj ET\n"
-                b"BT /helv 12 Tf 1 0 0 1 50 602 Tm (KEEP) Tj ET\n"
-            )
-            doc.update_stream(xrefs[0], original)
-            for x in xrefs[1:]:
-                doc.update_stream(x, b"")
             before_blocks = _capture_stroked_text_blocks(page)
             self.assertEqual(len(before_blocks), 1)
             self.assertAlmostEqual(before_blocks[0]["width"], 0.2)
 
             # 組み直し後のストリーム：0.2 w が落ち、BT...ET は
             # q ... Q で囲まれていない形
+            xrefs = page.get_contents()
             rebuilt = (
                 b"q 4 w 40 812 m 550 812 l S "
                 b"BT/helv 20 Tf 2 Tr 50 762 TD (HEADING)Tj ET "
@@ -171,6 +184,26 @@ class TestStrokedWidthRepairIntegration(unittest.TestCase):
 
             # BT の前で設定されていた太罫線（4 w）と同じ太さで
             # 後続の罫線が描かれていること
+            rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
+            rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
+            self.assertGreater(rule2, rule1 * 0.8)
+        finally:
+            doc.close()
+
+    def test_repair_preserves_following_rule_end_to_end(self):
+        """実際の削除の流れでも後続の罫線が太いままになること。
+
+        MuPDF の組み直しは見出しの 0.2 w を ET の直後へ置き直す
+        ため、ET 直後だけに復元を入れても置き直された線幅に負ける。
+        復元は置き直された w の後に入る必要がある。
+        """
+        doc, page = _make_flat_leak_doc()
+        try:
+            rect = page.search_for("DELETE_ME")[0]
+            PDFDocumentManager.apply_text_only_redactions_to_page(page, [rect])
+            self.assertNotIn("DELETE_ME", page.get_text())
+            self.assertIn("HEADING", page.get_text())
+
             rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
             rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
             self.assertGreater(rule2, rule1 * 0.8)
