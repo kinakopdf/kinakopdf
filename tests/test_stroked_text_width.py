@@ -89,9 +89,12 @@ def _make_flat_leak_doc():
     page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
     page.insert_text(fitz.Point(50, 240), "KEEP", fontsize=12)
     xrefs = page.get_contents()
+    # 見出しだけを q ... Q で囲む。こうすると罫線2の線幅は、見出しの
+    # 0.2 ではなく、その前で設定された 4 が正しい（元PDFの時点で
+    # 罫線2は 4 で描かれている）。
     original = (
         b"4 w 40 812 m 550 812 l S\n"
-        b"0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET\n"
+        b"q 0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET Q\n"
         b"40 642 m 550 642 l S\n"
         b"BT /helv 12 Tf 1 0 0 1 50 702 Tm (DELETE_ME) Tj ET\n"
         b"BT /helv 12 Tf 1 0 0 1 50 602 Tm (KEEP) Tj ET\n"
@@ -193,9 +196,8 @@ class TestStrokedWidthRepairIntegration(unittest.TestCase):
     def test_repair_preserves_following_rule_end_to_end(self):
         """実際の削除の流れでも後続の罫線が太いままになること。
 
-        MuPDF の組み直しは見出しの 0.2 w を ET の直後へ置き直す
-        ため、ET 直後だけに復元を入れても置き直された線幅に負ける。
-        復元は置き直された w の後に入る必要がある。
+        見出しは q ... Q で囲まれているため、罫線2の線幅は元PDFの
+        時点で 4 であり、削除と修復の後も 4 のままでなければならない。
         """
         doc, page = _make_flat_leak_doc()
         try:
@@ -207,6 +209,44 @@ class TestStrokedWidthRepairIntegration(unittest.TestCase):
             rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
             rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
             self.assertGreater(rule2, rule1 * 0.8)
+        finally:
+            doc.close()
+
+    def test_repair_keeps_intentional_width_after_block(self):
+        """ET 直後に意図的に指定された細い線幅を上書きしないこと。
+
+        見出し（BT ... ET）の直後に、次の細い罫線のために 0.5 w が
+        指定されているPDFでは、修復で挿入する復元値（4 w）がその
+        0.5 w を上書きしてはならない。ET 直後へ復元を入れる形なら、
+        後続の 0.5 w が勝って細い罫線のままになる。
+        """
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        try:
+            page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
+            page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
+            page.insert_text(fitz.Point(50, 240), "KEEP", fontsize=12)
+            xrefs = page.get_contents()
+            original = (
+                b"4 w 40 812 m 550 812 l S\n"
+                b"0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET\n"
+                b"0.5 w 40 642 m 550 642 l S\n"
+                b"BT /helv 12 Tf 1 0 0 1 50 702 Tm (DELETE_ME) Tj ET\n"
+                b"BT /helv 12 Tf 1 0 0 1 50 602 Tm (KEEP) Tj ET\n"
+            )
+            doc.update_stream(xrefs[0], original)
+            for x in xrefs[1:]:
+                doc.update_stream(x, b"")
+
+            rect = page.search_for("DELETE_ME")[0]
+            PDFDocumentManager.apply_text_only_redactions_to_page(page, [rect])
+            self.assertNotIn("DELETE_ME", page.get_text())
+            self.assertIn("HEADING", page.get_text())
+
+            # 罫線1（4 w）に比べて、罫線2（0.5 w）は細いままであること
+            rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
+            rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
+            self.assertLess(rule2, rule1 * 0.3)
         finally:
             doc.close()
 

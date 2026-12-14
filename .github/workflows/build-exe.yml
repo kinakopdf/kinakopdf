@@ -40,6 +40,7 @@ on:
     tags:
       - "v*"
       - "!v*-ocr"
+      - "!v*-ocr-*"
   workflow_dispatch:
 
 jobs:

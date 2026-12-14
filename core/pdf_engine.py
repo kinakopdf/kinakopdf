@@ -255,22 +255,6 @@ def _stroked_blocks_compatible(before, after):
     return True
 
 
-def _width_restore_pos(data, et_end):
-    """ET 直後の線幅の復元位置を決める。
-
-    通常は et_end（ET トークンの直後）。ただし MuPDF の組み直しが
-    ブロックの線幅を ET の直後へ置き直している場合（ET の直後に
-    w オペレータが来る場合）は、その w の後にする。そうしないと
-    置き直された線幅が復元値を上書きしてしまう。
-    """
-    for (_start, end, kind, val) in _scan_content_tokens(data):
-        if end <= et_end:
-            continue
-        if kind == "op":
-            return end if val == "w" else et_end
-    return et_end
-
-
 def _repair_stroked_text_widths(page, before_blocks):
     """組み直し後のストリームへ、記録した線幅を各ブロック先頭へ戻す。
 
@@ -312,8 +296,9 @@ def _repair_stroked_text_widths(page, before_blocks):
             # 後にも残ってしまう（q ... Q で囲まれていないため）。
             # ブロック内で w が実行されておらず、ET 時点の線幅が復元値と
             # 違う場合は、ET の直後に元の線幅を挿入して後続の罫線等が
-            # 細く化けないようにする。MuPDF の組み直しがブロックの線幅を
-            # ET の直後へ置き直している場合は、その w の後に置く。
+            # 細く化けないようにする。ET の直後へ入れることで、後続に
+            # 別の w が指定されている場合はそちらが勝つ（意図的な線幅を
+            # 上書きしない）。ET の直後の w の後ろへ入れてはならない。
             width_at_et = after.get("width_at_et")
             if (
                 not after.get("has_inner_w")
@@ -321,9 +306,8 @@ def _repair_stroked_text_widths(page, before_blocks):
                 and after.get("et_end") is not None
                 and abs(width_at_et - w) > 1e-6
             ):
-                pos = _width_restore_pos(data, after["et_end"])
                 inserts.append(
-                    (pos, f" {width_at_et:.6g} w".encode("latin-1"))
+                    (after["et_end"], f" {width_at_et:.6g} w".encode("latin-1"))
                 )
         for pos, payload in sorted(inserts, reverse=True):
             data = data[:pos] + payload + data[pos:]
