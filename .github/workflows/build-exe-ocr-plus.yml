@@ -71,6 +71,15 @@ jobs:
           $p = Start-Process -FilePath dist\KinakoPDF-ocr-plus.exe -ArgumentList "--ocr-selftest" -Wait -PassThru
           if (Test-Path ocr_selftest_result.txt) { Get-Content ocr_selftest_result.txt }
           if ($p.ExitCode -ne 0) { throw "OCR self-test failed with exit code $($p.ExitCode)" }
+      - name: Set display to Full HD (1920x1080)
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Primary screen: $($bounds.Width)x$($bounds.Height)"
+          if ($bounds.Width -ne 1920 -or $bounds.Height -ne 1080) { throw "Display is $($bounds.Width)x$($bounds.Height), not 1920x1080" }
       - name: Screenshot the app on Windows
         shell: powershell
         run: |
