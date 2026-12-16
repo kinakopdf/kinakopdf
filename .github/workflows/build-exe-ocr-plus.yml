@@ -71,6 +71,33 @@ jobs:
           $p = Start-Process -FilePath dist\KinakoPDF-ocr-plus.exe -ArgumentList "--ocr-selftest" -Wait -PassThru
           if (Test-Path ocr_selftest_result.txt) { Get-Content ocr_selftest_result.txt }
           if ($p.ExitCode -ne 0) { throw "OCR self-test failed with exit code $($p.ExitCode)" }
+      - name: Screenshot the app on Windows
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          function Save-Screenshot($path) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          $p = Start-Process -FilePath dist\KinakoPDF-ocr-plus.exe -ArgumentList "tests\screenshot-sample.pdf" -PassThru
+          Start-Sleep -Seconds 60
+          Save-Screenshot "$pwd\screenshot-60s.png"
+          Start-Sleep -Seconds 45
+          Save-Screenshot "$pwd\screenshot-105s.png"
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      - name: Upload screenshot as a build artifact (kept 30 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KinakoPDF-ocr-plus-windows-screenshot
+          path: |
+            screenshot-60s.png
+            screenshot-105s.png
+          retention-days: 30
       - name: Upload exe as a build artifact (kept 30 days)
         uses: actions/upload-artifact@v4
         with:
