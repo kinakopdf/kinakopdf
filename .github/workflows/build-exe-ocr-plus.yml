@@ -93,15 +93,21 @@ jobs:
             $g.Dispose(); $bmp.Dispose()
           }
           $p = Start-Process -FilePath dist\KinakoPDF-ocr-plus.exe -ArgumentList "tests\screenshot-sample.pdf" -PassThru
-          for ($i = 0; $i -lt 60 -and $p.MainWindowHandle -eq 0; $i++) {
+          # --onefile の場合、Start-Process が返すのは展開用の親プロセスで
+          # ウィンドウを持たないため、タイトルで実際のアプリのウィンドウを探す
+          $hwnd = 0
+          $win = $null
+          for ($i = 0; $i -lt 60 -and $hwnd -eq 0; $i++) {
             Start-Sleep -Seconds 1
-            $p.Refresh()
+            $win = Get-Process | Where-Object { $_.MainWindowTitle -like "Secure Local PDF Editor*" } | Select-Object -First 1
+            if ($win) { $hwnd = $win.MainWindowHandle }
           }
-          [Win32]::ShowWindow($p.MainWindowHandle, 3)
+          [Win32]::ShowWindow($hwnd, 3)
           Start-Sleep -Seconds 5
           Save-Screenshot "$pwd\screenshot-1.png"
           Start-Sleep -Seconds 45
           Save-Screenshot "$pwd\screenshot-2.png"
+          if ($win) { Stop-Process -Id $win.Id -Force -ErrorAction SilentlyContinue }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
       - name: Upload screenshot as a build artifact (kept 30 days)
         uses: actions/upload-artifact@v4
