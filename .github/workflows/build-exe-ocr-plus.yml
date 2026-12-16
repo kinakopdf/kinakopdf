@@ -76,6 +76,14 @@ jobs:
         run: |
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win32 {
+            [DllImport("user32.dll")]
+            public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+          }
+          "@
           function Save-Screenshot($path) {
             $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
             $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
@@ -85,18 +93,23 @@ jobs:
             $g.Dispose(); $bmp.Dispose()
           }
           $p = Start-Process -FilePath dist\KinakoPDF-ocr-plus.exe -ArgumentList "tests\screenshot-sample.pdf" -PassThru
-          Start-Sleep -Seconds 60
-          Save-Screenshot "$pwd\screenshot-60s.png"
+          for ($i = 0; $i -lt 60 -and $p.MainWindowHandle -eq 0; $i++) {
+            Start-Sleep -Seconds 1
+            $p.Refresh()
+          }
+          [Win32]::ShowWindow($p.MainWindowHandle, 3)
+          Start-Sleep -Seconds 5
+          Save-Screenshot "$pwd\screenshot-1.png"
           Start-Sleep -Seconds 45
-          Save-Screenshot "$pwd\screenshot-105s.png"
+          Save-Screenshot "$pwd\screenshot-2.png"
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
       - name: Upload screenshot as a build artifact (kept 30 days)
         uses: actions/upload-artifact@v4
         with:
           name: KinakoPDF-ocr-plus-windows-screenshot
           path: |
-            screenshot-60s.png
-            screenshot-105s.png
+            screenshot-1.png
+            screenshot-2.png
           retention-days: 30
       - name: Upload exe as a build artifact (kept 30 days)
         uses: actions/upload-artifact@v4
