@@ -117,16 +117,41 @@ def _otsu_threshold(samples, step=7):
 def _zoom_within_pixel_limit(width_pt, height_pt):
     """整数寸法（切り上げ）の積が MAX_RENDER_PIXELS 以下になる倍率を返す。
 
-    幅・高さの目標画素数を先に決めてから倍率を出す。切り上げを
-    考慮した決め方のため、極端な縦横比でも上限を保証する。
-    目標画素数の積は上限以下（target_h は上限 // target_w）で、
-    倍率は目標画素数／pt 以下になるため、切り上げ後の寸法は
-    目標画素数以下に収まる。
+    整数の目標画素数 (tw, th) を先に決めてから倍率を出す。
+    tw は縦横比から決めるが MAX_RENDER_PIXELS で頭打ちにし、
+    th = MAX_RENDER_PIXELS // tw とするため、tw * th <= MAX が
+    常に成り立つ。倍率は min(tw / w, th / h) とするので、切り上げ
+    後の寸法はそれぞれ tw, th 以下に収まり、積も上限以下になる。
+
+    旧式（監査 R2 A-1）は tw を頭打ちにせず、th = max(1, MAX // tw)
+    としていたため、極端な横長（例：幅 1e8pt・高さ 0.1pt）では
+    tw が上限を超えたまま th = 1 になり、tw * th が上限の 6.45 倍
+    になっていた。倍率が幅側で決まると高さの切り上げが 1 になり、
+    積がそのまま上限を超える。
+
+    浮動小数点の丸めで切り上げ寸法が tw / th を 1 だけ超える
+    ことがあるため、わずかに絞ってから整数寸法で確認し、超えて
+    いれば下げ直す（確認ループ）。通常のページでは最初の確認で
+    通るため、挙動は変わらない。
     """
-    target_w = max(1, int(math.floor(
-        math.sqrt(MAX_RENDER_PIXELS * width_pt / height_pt))))
+    target_w = int(math.floor(
+        math.sqrt(MAX_RENDER_PIXELS * width_pt / height_pt)))
+    # 極端な横長では target_w が上限を超える。頭打ちにして
+    # th = 1 とし、tw * th <= MAX を保つ。
+    target_w = max(1, min(target_w, MAX_RENDER_PIXELS))
     target_h = max(1, MAX_RENDER_PIXELS // target_w)
-    return min(target_w / width_pt, target_h / height_pt)
+    zoom = min(target_w / width_pt, target_h / height_pt)
+    # 丸めで切り上げ寸法が目標を 1 だけ超えないよう、わずかに絞る。
+    zoom *= (1.0 - 1e-9)
+    for _ in range(4):
+        est_w = math.ceil(width_pt * zoom)
+        est_h = math.ceil(height_pt * zoom)
+        if est_w * est_h <= MAX_RENDER_PIXELS:
+            return zoom
+        zoom *= MAX_RENDER_PIXELS / (est_w * est_h)
+    # ここには到達しないはずだが、念のため解像度を捨ててでも
+    # 上限を守る倍率に落とす（両辺とも 1px 以下になる）。
+    return 1.0 / max(width_pt, height_pt)
 
 
 def _ink_points(page):

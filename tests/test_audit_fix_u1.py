@@ -173,6 +173,20 @@ class TestDeskewInkPointsCap(unittest.TestCase):
             doc.close()
         self.assertLessEqual(seen["w"] * seen["h"], MAX_RENDER_PIXELS)
 
+    def test_extreme_wide_page_pixmap_within_limit(self):
+        # 横長方向（1000:1）の統合確認。fitz のページ寸法の上限
+        # 14400pt までしか作れないため、数値側のテスト
+        # （TestZoomWithinPixelLimit）と組み合わせて確認する。
+        from core.deskew import _ink_points
+        from core.geometry import MAX_RENDER_PIXELS
+
+        doc = _make_tilted_lines_page(14400.0, 14.4)
+        try:
+            _pts, seen = self._spy_pixmap(doc[0], _ink_points)
+        finally:
+            doc.close()
+        self.assertLessEqual(seen["w"] * seen["h"], MAX_RENDER_PIXELS)
+
     def test_extreme_ratio_1_to_1000_skew_still_detected(self):
         # 極端な縦横比でも傾き検出が働くこと（フォールバックで
         # 縮小しすぎて検出不能になっていないこと）
@@ -205,6 +219,120 @@ class TestZoomWithinPixelLimit(unittest.TestCase):
                 self.assertGreater(zoom, 0.0)
                 pixels = (math.ceil(w * zoom) * math.ceil(h * zoom))
                 self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+
+    def test_quick_counterexample_extreme_wide(self):
+        # 監査 R2 再送 A-1：修正前は 154,919,333×1＝約1.55億画素で
+        # 上限の 6.45 倍。幅が極端に大きく高さが極端に小さいページ。
+        from core.deskew import _zoom_within_pixel_limit
+        from core.geometry import MAX_RENDER_PIXELS
+
+        zoom = _zoom_within_pixel_limit(1e8, 0.1)
+        self.assertGreater(zoom, 0.0)
+        pixels = (math.ceil(1e8 * zoom) * math.ceil(0.1 * zoom))
+        self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+        # 上限いっぱいまで使う（24,000,000×1）
+        self.assertEqual(pixels, MAX_RENDER_PIXELS)
+
+    def test_quick_counterexample_extreme_tall(self):
+        # 反例の鏡像（縦長方向）。こちらは修正前も通っていたが、
+        # 双方向の対称性を保証するため残す。
+        from core.deskew import _zoom_within_pixel_limit
+        from core.geometry import MAX_RENDER_PIXELS
+
+        zoom = _zoom_within_pixel_limit(0.1, 1e8)
+        self.assertGreater(zoom, 0.0)
+        pixels = (math.ceil(0.1 * zoom) * math.ceil(1e8 * zoom))
+        self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+        self.assertEqual(pixels, MAX_RENDER_PIXELS)
+
+    def test_guarantees_limit_independent_sweep(self):
+        # 既存の test_guarantees_limit_across_ratios は w が最大
+        # 10000.0・h が最大 1e7 までで、両方を独立に総当たりして
+        # いなかったため、極端な横長の破綻領域を踏んでいない。
+        # w・h をそれぞれ 0.1〜1e8 まで独立に振り、縦長・横長の
+        # 両方向で上限を保証することを確認する。
+        from core.deskew import _zoom_within_pixel_limit
+        from core.geometry import MAX_RENDER_PIXELS
+
+        widths = (0.1, 0.5, 1.0, 10.0, 100.0, 595.0, 1000.0,
+                  10000.0, 100000.0, 1000000.0, 100000000.0)
+        heights = (0.1, 0.5, 1.0, 10.0, 100.0, 1000.0, 10000.0,
+                   100000.0, 1000000.0, 10000000.0, 100000000.0)
+        for w in widths:
+            for h in heights:
+                zoom = _zoom_within_pixel_limit(w, h)
+                self.assertGreater(zoom, 0.0)
+                pixels = (math.ceil(w * zoom) * math.ceil(h * zoom))
+                self.assertLessEqual(
+                    pixels, MAX_RENDER_PIXELS, f"w={w} h={h}")
+
+    def test_extreme_ratios_both_directions(self):
+        # 縦横比 1:1e6〜1:1e10 を両方向に振る。
+        from core.deskew import _zoom_within_pixel_limit
+        from core.geometry import MAX_RENDER_PIXELS
+
+        for ratio in (1e6, 1e8, 1e10):
+            for w, h in ((ratio, 1.0), (1.0, ratio)):
+                zoom = _zoom_within_pixel_limit(w, h)
+                self.assertGreater(zoom, 0.0)
+                pixels = (math.ceil(w * zoom) * math.ceil(h * zoom))
+                self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+
+    def test_a4_zoom_unchanged(self):
+        # 通常ページ（A4：640×906）の挙動は不変であること。
+        from core.deskew import _zoom_within_pixel_limit
+        from core.geometry import MAX_RENDER_PIXELS
+
+        zoom = _zoom_within_pixel_limit(640, 906)
+        # 旧式の倍率 4117/640＝6.4328125 と 1e-7 以内で一致
+        self.assertAlmostEqual(zoom, 6.4328125, delta=1e-7)
+        # 切り上げ後の画素数も旧式と同じ 4117×5829
+        self.assertEqual(math.ceil(640 * zoom), 4117)
+        self.assertEqual(math.ceil(906 * zoom), 5829)
+        self.assertLessEqual(4117 * 5829, MAX_RENDER_PIXELS)
+
+
+class TestDpiWithinPixelLimit(unittest.TestCase):
+    """A-2 再修正：_dpi_within_pixel_limit が上限を保証する。
+
+    fitz を使わない純粋な数値検証。極端な横長では target_w が
+    上限を超えて target_h が 1 に張り付き、修正前は 1e8×0.1pt で
+    約1.55億画素（上限の6.45倍）になっていた。縦横比と寸法を
+    幅広く振っても、切り上げ後の画素数の積が上限以下になること。
+    """
+
+    def test_guarantees_limit_across_ratios(self):
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import _dpi_within_pixel_limit
+
+        for w in (0.01, 0.1, 0.5, 1.0, 10.0, 100.0, 595.0, 10000.0,
+                  1e6, 1e8, 1e10, 1e12):
+            for h in (0.01, 0.1, 0.5, 1.0, 10.0, 100.0, 1000.0, 10000.0,
+                      1e6, 1e8, 1e10, 1e12):
+                dpi = _dpi_within_pixel_limit(w, h, MAX_RENDER_PIXELS)
+                self.assertGreater(dpi, 0.0)
+                pixels = (math.ceil(w * dpi / 72.0)
+                          * math.ceil(h * dpi / 72.0))
+                self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+
+    def test_extreme_wide_page(self):
+        # 監査 R2 A-2：修正前は 154919333×1＝約1.55億画素
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import _dpi_within_pixel_limit
+
+        dpi = _dpi_within_pixel_limit(1e8, 0.1, MAX_RENDER_PIXELS)
+        pixels = (math.ceil(1e8 * dpi / 72.0)
+                  * math.ceil(0.1 * dpi / 72.0))
+        self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+
+    def test_extreme_tall_page(self):
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import _dpi_within_pixel_limit
+
+        dpi = _dpi_within_pixel_limit(0.1, 1e8, MAX_RENDER_PIXELS)
+        pixels = (math.ceil(0.1 * dpi / 72.0)
+                  * math.ceil(1e8 * dpi / 72.0))
+        self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
 
 
 class TestPageRenderDpi(unittest.TestCase):
@@ -241,6 +369,30 @@ class TestPageRenderDpi(unittest.TestCase):
         from core.photo_to_pdf import page_render_dpi
 
         self.assertAlmostEqual(page_render_dpi(595.28, 841.89), 200.0)
+
+    def test_extreme_ratio_via_page_render_dpi(self):
+        # A-2 再修正：長辺キャップが効かない条件でも、総画素数上限
+        # を守ること（フォールバック経路を page_render_dpi から踏む）。
+        # 修正前は 1e8×0.1pt で約1.55億画素になっていた。
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import page_render_dpi
+
+        for w, h in ((1e8, 0.1), (0.1, 1e8)):
+            dpi = page_render_dpi(w, h, max_dim=10 ** 9)
+            pixels = (math.ceil(w * dpi / 72.0)
+                      * math.ceil(h * dpi / 72.0))
+            self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+
+    def test_default_max_dim_unchanged(self):
+        # 既定 max_dim=3600 での挙動が不変であること。4000×4000pt
+        # では長辺キャップが先に効き、dpi は 3600*72/4000＝64.8。
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import page_render_dpi
+
+        dpi = page_render_dpi(4000.0, 4000.0)
+        self.assertAlmostEqual(dpi, 64.8)
+        pixels = math.ceil(4000.0 * dpi / 72.0) ** 2
+        self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
 
 
 class TestLoadPhotoImageLimit(unittest.TestCase):

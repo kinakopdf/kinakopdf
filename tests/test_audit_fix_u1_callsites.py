@@ -3,13 +3,16 @@
 
 Quick は呼び出し側を「5か所・うち検証済み3か所・残り2か所」と
 数えたが、実際の製品コードの呼び出しは 6か所ある。
-Quick が検証済みの3か所（core/deskew.py:257、
-core/receipt_split.py:661・739）に加え、残る3か所
-（core/pdf_engine.py:921、ui/deskew_dialog.py:71、
-ui/perspective_dialog.py:63）でも、平行移動ステップの失敗による
-RuntimeError が握りつぶされずに呼び出し側へ伝わることを確認する。
-いずれも UI 側で QMessageBox まで届く（page_manager.py の各
-ハンドラで except Exception -> QMessageBox.critical）。
+R2再送のパックに含まれていたのは core/deskew.py:284 の1か所
+だけで、残る5か所はパック外でQuickが実装コードを直接確認
+できなかった。R2c では残る5か所
+（core/receipt_split.py:661・739、core/pdf_engine.py:921、
+ui/deskew_dialog.py:71、ui/perspective_dialog.py:63）を
+実コードで確認し、いずれも平行移動ステップの失敗による
+RuntimeError が握りつぶされずに呼び出し側へ伝わることを
+このファイルのテストで確認する。いずれも UI 側で
+QMessageBox まで届く（page_manager.py の各ハンドラと
+receipt_split_dialog.py で except Exception -> QMessageBox）。
 
 このファイルでは例外の伝播だけを検証する。メッセージ表示そのものは
 page_manager 側の責務で、ここでは扱わない。
@@ -33,10 +36,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import fitz
 
 
+_APP = None
+
+
 def _ensure_app():
+    # 戻り値をモジュール変数に保持する。呼び出し側で捨てると
+    # QApplication が GC で消え、QWidget 生成時に Qt が abort する
+    # （R2c で deskew/perspective の2テストが Abort した原因）。
+    global _APP
     from PyQt6.QtWidgets import QApplication
 
-    return QApplication.instance() or QApplication([])
+    if _APP is None:
+        _APP = QApplication.instance() or QApplication([])
+    return _APP
 
 
 def _make_rotated_crop_doc(pages=1):
@@ -181,6 +193,28 @@ class TestNormalizeCallsitesPropagate(unittest.TestCase):
                     _failing_insert_contents(orig)):
                 with self.assertRaises(RuntimeError) as cm:
                     render_full_page_image(doc, 0)
+            self.assertIn("平行移動", str(cm.exception))
+        finally:
+            doc.close()
+
+    def test_analyze_document_propagates(self):
+        """core/receipt_split.py:739（レシート分割の解析）:
+        失敗が伝わる。R2c で追加検証した箇所。
+        呼び出し側（receipt_split_dialog._analyze）は
+        QMessageBox.critical「解析エラー」で表示する。
+        """
+        import pymupdf
+
+        from core.receipt_split import analyze_document
+
+        doc = _make_rotated_crop_doc(pages=1)
+        try:
+            orig = pymupdf.TOOLS._insert_contents
+            with mock.patch.object(
+                    pymupdf.TOOLS, "_insert_contents",
+                    _failing_insert_contents(orig)):
+                with self.assertRaises(RuntimeError) as cm:
+                    analyze_document(doc)
             self.assertIn("平行移動", str(cm.exception))
         finally:
             doc.close()
