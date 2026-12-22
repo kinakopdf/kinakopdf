@@ -6,6 +6,7 @@
 """
 from core.ndl_ocr import (
     engine_ready,
+    missing_model_info,
     request_shutdown_and_wait,
     run_ndl_ocr_batch_on_qimages,
     run_ndl_ocr_on_qimage,
@@ -19,6 +20,7 @@ run_ocr_batch_on_qimages = run_ndl_ocr_batch_on_qimages
 __all__ = [
     "OCR_ENGINE_LABEL",
     "engine_ready",
+    "missing_model_info",
     "request_shutdown_and_wait",
     "run_ocr_batch_on_qimages",
     "run_ocr_on_qimage",

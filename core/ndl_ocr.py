@@ -33,6 +33,29 @@ _CALL_LOCK = threading.Lock()
 _ENGINE: Optional[Tuple[Any, Any, Any, Any]] = None
 _GLOBAL_CANCEL = threading.Event()
 
+# モデルのダウンロード元（NDLOCR-Lite の model_download と同じ）。
+MODEL_DOWNLOAD_BASE_URL = "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/"
+# モデル1本あたりの概算サイズ（MB）。監査時の実測は合計約151MB
+# （deim 約39MB、parseq 3本で約36・37・41MB）。確認ダイアログの
+# 表示用の概算で、正確なバイト数ではない。
+MODEL_APPROX_SIZE_MB = {
+    "det_weights": 39,
+    "rec_weights30": 36,
+    "rec_weights50": 37,
+    "rec_weights": 41,
+}
+
+
+class EngineLoadCancelled(RuntimeError):
+    """OCRエンジンの準備（モデル取得・読み込み）を中止したこと。"""
+
+
+# エンジン読み込み用の別スレッドと、その失敗内容。_ensure_engine が
+# 読み込みを別スレッドで行い、待つ間はキャンセルを確認できるようにする。
+_LOAD_THREAD_LOCK = threading.Lock()
+_load_thread: Optional[threading.Thread] = None
+_load_error: Optional[BaseException] = None
+
 
 def engine_ready() -> bool:
     """エンジン（モデル読み込み済み）かどうか。"""
@@ -70,14 +93,71 @@ def _ndl_base_dir() -> Path:
     return Path(ndl_pipeline.__file__).resolve().parent
 
 
+def _sha256_file(path) -> str:
+    """ファイルの SHA-256 ハッシュ値を返す。"""
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def missing_model_info() -> Optional[Dict[str, Any]]:
+    """不足しているOCRモデルの情報を返す。不足がなければ None。
+
+    戻り値: {"files": [ファイル名...], "total_mb": 概算合計MB,
+             "url": ダウンロード元のベースURL}。
+    ダウンロード自体は行わない（確認ダイアログの表示用）。
+    同梱・キャッシュの有無とハッシュは、NDLOCR-Lite の
+    model_download.get_model_path と同じ基準で調べる。
+    ndlocr-lite が入っていない場合は None（ダウンロードは発生しない）。
+    """
+    try:
+        from model_download import MODELS, model_cache_dir
+    except Exception:
+        return None
+    try:
+        base = _ndl_base_dir()
+    except Exception:
+        return None
+    bundled_dir = base / "model"
+    cache_dir = model_cache_dir()
+    missing: List[str] = []
+    total_mb = 0
+    for key, (filename, expected_hash) in MODELS.items():
+        if (bundled_dir / filename).is_file():
+            continue
+        cached = cache_dir / filename
+        if cached.is_file():
+            try:
+                if _sha256_file(cached) == expected_hash:
+                    continue
+            except OSError:
+                pass
+        missing.append(filename)
+        total_mb += MODEL_APPROX_SIZE_MB.get(key, 0)
+    if not missing:
+        return None
+    return {"files": missing, "total_mb": total_mb,
+            "url": MODEL_DOWNLOAD_BASE_URL}
+
+
 def _resolve_model_path(filename: str, expected_hash: str) -> str:
     from model_download import get_model_path
 
     return str(get_model_path(filename, expected_hash, _ndl_base_dir() / "model"))
 
 
-def _ensure_engine() -> Tuple[Any, Any, Any, Any]:
-    """検出器と認識器を読み込む（初回だけモデル取得と読み込みで時間がかかる）。"""
+def _load_engine_sync() -> Tuple[Any, Any, Any, Any]:
+    """検出器と認識器を読み込む本体（初回だけモデル取得と読み込みで時間がかかる）。
+
+    _ensure_engine から別スレッドで呼ぶ。モデルが欠けている場合は
+    model_download.get_model_path が国会図書館のサーバーから
+    ダウンロードする（確認ダイアログは呼び出し側＝ダイアログが
+    _ensure_engine の前に missing_model_info() で出す）。
+    """
     global _ENGINE
     if _ENGINE is not None:
         return _ENGINE
@@ -132,6 +212,48 @@ def _ensure_engine() -> Tuple[Any, Any, Any, Any]:
         _ENGINE = (detector, recognizer30, recognizer50, recognizer100)
         logger.info("NDLOCR-Lite models loaded.")
         return _ENGINE
+
+
+def _load_engine_in_background() -> None:
+    """_load_engine_sync を別スレッドで実行し、失敗内容を保持する。"""
+    global _load_error
+    try:
+        _load_engine_sync()
+    except BaseException as exc:  # noqa: BLE001 - 呼び出し側へ渡すため保持する
+        _load_error = exc
+
+
+def _ensure_engine(cancel_event: Optional[threading.Event] = None) -> Tuple[Any, Any, Any, Any]:
+    """検出器と認識器を読み込む（初回だけモデル取得と読み込みで時間がかかる）。
+
+    読み込みは別スレッドで行い、待つ間は cancel_event を確認する。
+    中止された場合は EngineLoadCancelled を送出する（監査 B-2：
+    以前は _ensure_engine が cancel_event を取らず、ダウンロード中の
+    中止ができなかった）。ダウンロード自体は裏で続くことがある
+    （model_download のダウンロードループは中断できないため）。
+    裏で終われば、次回はモデルが揃った状態で始まる。
+    """
+    global _load_thread, _load_error
+    if _ENGINE is not None:
+        return _ENGINE
+    with _LOAD_THREAD_LOCK:
+        if _load_thread is None or not _load_thread.is_alive():
+            _load_error = None
+            _load_thread = threading.Thread(
+                target=_load_engine_in_background, daemon=True,
+                name="ndl-ocr-engine-load")
+            _load_thread.start()
+        thread = _load_thread
+    while thread.is_alive():
+        thread.join(timeout=0.1)
+        if _GLOBAL_CANCEL.is_set() or (
+                cancel_event is not None and cancel_event.is_set()):
+            raise EngineLoadCancelled("OCRエンジンの準備を中止しました。")
+    if _load_error is not None:
+        raise _load_error
+    if _ENGINE is None:
+        raise RuntimeError("OCRエンジンの読み込みに失敗しました。")
+    return _ENGINE
 
 
 def _qimage_to_rgb_array(qimg: QImage):
@@ -208,6 +330,8 @@ def run_ndl_ocr_batch_on_qimages(
 
     呼び出し形式は run_windows_ocr_batch_on_qimages とそろえてある。
     キャンセルはページ単位で受け付ける（1ページの推論が終わるまでは待つ）。
+    エンジン準備（初回のモデル取得・読み込み）中の中止も受け付ける。
+    その場合は空リストを返し、ダウンロード自体は裏で続くことがある。
     """
     if not qimages or _GLOBAL_CANCEL.is_set() or (
         cancel_event is not None and cancel_event.is_set()
@@ -218,7 +342,13 @@ def run_ndl_ocr_batch_on_qimages(
         if qimg.isNull() or qimg.width() <= 0 or qimg.height() <= 0:
             raise RuntimeError(f"{idx + 1}ページ目のOCR用画像が空です。")
 
-    detector, recognizer30, recognizer50, recognizer100 = _ensure_engine()
+    detector, recognizer30, recognizer50, recognizer100 = None, None, None, None
+    try:
+        detector, recognizer30, recognizer50, recognizer100 = _ensure_engine(
+            cancel_event)
+    except EngineLoadCancelled:
+        # エンジン準備中の中止。ダウンロード自体は裏で続くことがある。
+        return []
 
     import ocr as ndl
 

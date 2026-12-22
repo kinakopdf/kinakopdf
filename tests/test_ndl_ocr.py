@@ -10,6 +10,7 @@ import threading
 import types
 import unittest
 from importlib.util import find_spec
+from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
@@ -113,7 +114,8 @@ class TestBatchWithFakePipeline(unittest.TestCase):
         self._orig_ocr_mod = sys.modules.get("ocr")
         sys.modules["ocr"] = fake_ocr
         self._orig_ensure = ndl_ocr._ensure_engine
-        ndl_ocr._ensure_engine = lambda: (object(), object(), object(), object())
+        ndl_ocr._ensure_engine = lambda cancel_event=None: (
+            object(), object(), object(), object())
 
     def tearDown(self):
         ndl_ocr._ensure_engine = self._orig_ensure
@@ -150,6 +152,143 @@ class TestBatchWithFakePipeline(unittest.TestCase):
         from PyQt6.QtGui import QImage
 
         self.assertEqual(ndl_ocr.run_ndl_ocr_on_qimage(QImage()), [])
+
+
+class TestMissingModelInfo(unittest.TestCase):
+    """不足モデルの検出（確認ダイアログの表示用）が、ダウンロード
+    なしで正しく分かること（監査 B-2）。"""
+
+    def setUp(self):
+        import hashlib
+        import tempfile
+
+        self._tmp = tempfile.TemporaryDirectory()
+        tmp = Path(self._tmp.name)
+        self._det_hash = hashlib.sha256(b"det-content").hexdigest()
+        self._rec_hash = hashlib.sha256(b"rec-content").hexdigest()
+
+        fake_ocr = types.ModuleType("ocr")
+        fake_ocr.__file__ = str(tmp / "ocr.py")
+        self._orig_ocr = sys.modules.get("ocr")
+        sys.modules["ocr"] = fake_ocr
+
+        fake_dl = types.ModuleType("model_download")
+        fake_dl.MODELS = {
+            "det_weights": ("det.onnx", self._det_hash),
+            "rec_weights": ("rec.onnx", self._rec_hash),
+        }
+        fake_dl.model_cache_dir = lambda: tmp / "cache"
+        self._orig_dl = sys.modules.get("model_download")
+        sys.modules["model_download"] = fake_dl
+        self._tmp_path = tmp
+
+    def tearDown(self):
+        if self._orig_ocr is None:
+            sys.modules.pop("ocr", None)
+        else:
+            sys.modules["ocr"] = self._orig_ocr
+        if self._orig_dl is None:
+            sys.modules.pop("model_download", None)
+        else:
+            sys.modules["model_download"] = self._orig_dl
+        self._tmp.cleanup()
+
+    def test_all_missing(self):
+        info = ndl_ocr.missing_model_info()
+        self.assertIsNotNone(info)
+        self.assertEqual(info["files"], ["det.onnx", "rec.onnx"])
+        self.assertEqual(info["total_mb"], 39 + 41)
+        self.assertEqual(
+            info["url"], "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/")
+
+    def test_cached_with_correct_hash_is_not_missing(self):
+        cache = self._tmp_path / "cache"
+        cache.mkdir()
+        (cache / "det.onnx").write_bytes(b"det-content")
+        info = ndl_ocr.missing_model_info()
+        self.assertEqual(info["files"], ["rec.onnx"])
+        self.assertEqual(info["total_mb"], 41)
+
+    def test_cached_with_wrong_hash_is_missing(self):
+        cache = self._tmp_path / "cache"
+        cache.mkdir()
+        (cache / "det.onnx").write_bytes(b"broken-content")
+        info = ndl_ocr.missing_model_info()
+        self.assertIn("det.onnx", info["files"])
+
+    def test_bundled_model_is_not_missing(self):
+        model_dir = self._tmp_path / "model"
+        model_dir.mkdir()
+        (model_dir / "det.onnx").write_bytes(b"anything")
+        cache = self._tmp_path / "cache"
+        cache.mkdir()
+        (cache / "rec.onnx").write_bytes(b"rec-content")
+        self.assertIsNone(ndl_ocr.missing_model_info())
+
+    def test_no_ndlocr_lite_returns_none(self):
+        sys.modules.pop("model_download", None)
+        self.assertIsNone(ndl_ocr.missing_model_info())
+
+
+class TestEngineLoadCancel(unittest.TestCase):
+    """エンジン準備（モデル取得・読み込み）中の中止ができること（監査 B-2）。
+
+    修正前は _ensure_engine が cancel_event を取らず、ダウンロード
+    ループ中に中止ができなかった。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        from PyQt6.QtGui import QImage
+
+        self.qimg = QImage(200, 100, QImage.Format.Format_RGB32)
+        self.qimg.fill(0xFFFFFFFF)
+        self._orig_sync = ndl_ocr._load_engine_sync
+        self._orig_engine = ndl_ocr._ENGINE
+        self._orig_thread = ndl_ocr._load_thread
+        self._orig_error = ndl_ocr._load_error
+        self._release = threading.Event()
+
+        def slow_load():
+            # ダウンロード中のふりをして待つ（テスト側が解放するまで）
+            self._release.wait(timeout=30)
+            return (object(), object(), object(), object())
+
+        ndl_ocr._load_engine_sync = slow_load
+        ndl_ocr._ENGINE = None
+        ndl_ocr._load_thread = None
+        ndl_ocr._load_error = None
+
+    def tearDown(self):
+        self._release.set()
+        thread = ndl_ocr._load_thread
+        if thread is not None:
+            thread.join(timeout=5)
+        ndl_ocr._load_engine_sync = self._orig_sync
+        ndl_ocr._ENGINE = self._orig_engine
+        ndl_ocr._load_thread = self._orig_thread
+        ndl_ocr._load_error = self._orig_error
+
+    def test_cancel_during_engine_load_returns_quickly(self):
+        import time
+
+        cancel = threading.Event()
+        timer = threading.Timer(0.2, cancel.set)
+        timer.start()
+        start = time.monotonic()
+        try:
+            result = ndl_ocr.run_ndl_ocr_batch_on_qimages(
+                [self.qimg], cancel_event=cancel)
+        finally:
+            timer.cancel()
+        self.assertEqual(result, [])
+        # 読み込みが終わるのを待たずに中止できていること
+        self.assertLess(time.monotonic() - start, 2.0)
+        # 読み込み自体は裏で続いている（ダウンロードを中断しない設計）
+        self.assertTrue(ndl_ocr._load_thread.is_alive())
 
 
 class TestApplyInsertedCount(unittest.TestCase):
@@ -201,6 +340,102 @@ class TestApplyInsertedCount(unittest.TestCase):
         )
         self.assertEqual(inserted, 0)
         doc.close()
+
+
+class TestModelDownloadConfirm(unittest.TestCase):
+    """OCRモデル不足時のダウンロード前確認（監査 B-2）。
+
+    修正前は確認がなく、約151MBのダウンロードが無言で始まっていた。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._app = QApplication.instance() or QApplication([])
+
+    def _make_dialog(self):
+        import fitz
+        from types import SimpleNamespace
+
+        from ui.ocr_dialog import ScanCleanOcrDialog
+
+        doc = fitz.open()
+        doc.new_page(width=200, height=200)
+        viewer = SimpleNamespace(current_pdf=doc, current_page_idx=0)
+        dlg = ScanCleanOcrDialog(viewer)
+        return doc, dlg
+
+    def test_declined_when_user_says_no(self):
+        from unittest import mock
+
+        from PyQt6.QtWidgets import QMessageBox
+
+        import core.ocr_engine as ocr_engine
+
+        doc, dlg = self._make_dialog()
+        try:
+            info = {
+                "files": ["det.onnx", "rec.onnx"],
+                "total_mb": 80,
+                "url": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/",
+            }
+            with mock.patch.object(
+                    ocr_engine, "engine_ready", return_value=False):
+                with mock.patch.object(
+                        ocr_engine, "missing_model_info",
+                        return_value=info):
+                    with mock.patch.object(
+                            QMessageBox, "question",
+                            return_value=QMessageBox.StandardButton.No
+                            ) as q:
+                        self.assertFalse(dlg._confirm_model_download())
+                        text = q.call_args.args[2]
+                        self.assertIn("lab.ndl.go.jp", text)
+                        self.assertIn("約80MB", text)
+                        self.assertIn("det.onnx", text)
+        finally:
+            dlg.close()
+            doc.close()
+
+    def test_accepted_when_user_says_yes(self):
+        from unittest import mock
+
+        from PyQt6.QtWidgets import QMessageBox
+
+        import core.ocr_engine as ocr_engine
+
+        doc, dlg = self._make_dialog()
+        try:
+            info = {"files": ["det.onnx"], "total_mb": 39,
+                    "url": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/"}
+            with mock.patch.object(
+                    ocr_engine, "engine_ready", return_value=False):
+                with mock.patch.object(
+                        ocr_engine, "missing_model_info",
+                        return_value=info):
+                    with mock.patch.object(
+                            QMessageBox, "question",
+                            return_value=QMessageBox.StandardButton.Yes):
+                        self.assertTrue(dlg._confirm_model_download())
+        finally:
+            dlg.close()
+            doc.close()
+
+    def test_no_confirm_when_engine_ready(self):
+        from unittest import mock
+
+        import core.ocr_engine as ocr_engine
+
+        doc, dlg = self._make_dialog()
+        try:
+            with mock.patch.object(
+                    ocr_engine, "engine_ready", return_value=True):
+                with mock.patch.object(
+                        ocr_engine, "missing_model_info",
+                        side_effect=AssertionError("呼ばれてはいけない")):
+                    self.assertTrue(dlg._confirm_model_download())
+        finally:
+            dlg.close()
+            doc.close()
 
 
 class TestDialogDefaultMode(unittest.TestCase):

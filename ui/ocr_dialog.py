@@ -849,6 +849,43 @@ class ScanCleanOcrDialog(QDialog):
             f"【検出チャンク数: {len(chunks)}件】\n" + " / ".join(lines_out)
         )
 
+    def _confirm_model_download(self) -> bool:
+        """OCRモデルが不足している場合、ダウンロード前に確認する。
+
+        戻り値: 処理を続けてよいか。モデルが揃っている場合や、
+        ndlocr-lite が入っていない場合は True（後者はエンジン読み込み
+        時のエラー表示に任せる）。
+        """
+        try:
+            from core.ocr_engine import engine_ready, missing_model_info
+        except Exception:
+            return True
+        try:
+            if engine_ready():
+                return True
+            info = missing_model_info()
+        except Exception:
+            return True
+        if info is None:
+            return True
+        files_text = "\n".join(f"・{name}" for name in info["files"])
+        answer = QMessageBox.question(
+            self, "OCRモデルのダウンロード",
+            "OCRに必要なモデルがこのPCにありません。\n"
+            "国会図書館のサーバーからダウンロードします。\n\n"
+            f"ダウンロード元: {info['url']}\n"
+            f"{files_text}\n"
+            f"合計 約{info['total_mb']}MB\n\n"
+            "ダウンロード中は「中止」で処理を止められますが、"
+            "ダウンロード自体は裏で続くことがあります。"
+            "終われば次回から確認なしで使えます。\n"
+            "ダウンロードしますか？",
+            QMessageBox.StandardButton.Yes
+            | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        return answer == QMessageBox.StandardButton.Yes
+
     def _on_apply_clicked(self):
         if not self.doc:
             return
@@ -862,6 +899,12 @@ class ScanCleanOcrDialog(QDialog):
         need_visual_clean = action_mode in ("both", "clean_only")
         params = self._get_clean_params()
         fix_num = self.chk_fix_num.isChecked()
+
+        # OCR を使う場合、モデルが不足していると初回に国会図書館の
+        # サーバーからダウンロードが発生する（監査 B-2）。始める前に
+        # 通信先・サイズを伝えて確認する。断られたら処理を始めない。
+        if self._pending_need_ocr and not self._confirm_model_download():
+            return
 
         if scope == "all":
             target_indices = list(range(len(self.doc)))
