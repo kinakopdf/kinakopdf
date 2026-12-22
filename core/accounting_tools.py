@@ -687,6 +687,31 @@ _MY_NUMBER_LABEL_RE = re.compile(r"(マイナンバー|個人番号)")
 _BANK_LABEL_RE = re.compile(r"(?:口座番号|普通預金|当座預金|口座)")
 _BANK_DIGITS_RE = re.compile(r"(?<!\d)(\d{7})(?!\d)")
 _BANK_WINDOW = 60
+# 別件の番号ラベル（Quick R1 指摘【6】の誤検出対策）。
+# 「口座のご案内です。受付番号は1234567です」の 1234567 や、
+# 「受付番号 0123456789」の 0123456789 のように、数字の直前に
+# これらのラベルがある場合は口座番号・電話番号の候補から外す。
+# 窓を狭めたり「口座」単語だけの一致をやめたりする案は、
+# 既存の検出（窓60を前提にするテスト・支店名を挟む口座番号）を
+# 壊すため採用しない。否定ラベル方式は (a)(b) で共通化してある。
+_NEGATIVE_NUMBER_LABELS = (
+    r"受付番号|注文番号|整理番号|品番|管理番号|顧客番号|会員番号|"
+    r"伝票番号|申込番号|予約番号"
+)
+_NEGATIVE_NUMBER_LABEL_RE = re.compile(
+    r"(?:" + _NEGATIVE_NUMBER_LABELS + r")")
+_NEGATIVE_NUMBER_LABEL_END_RE = re.compile(
+    r"(?:" + _NEGATIVE_NUMBER_LABELS + r")[はの：:・\s]*$")
+
+
+def _preceded_by_negative_label(text_norm, start, window=12):
+    """数字の開始位置の直前に別件の番号ラベルがあるかどうか。
+
+    「受付番号 0123456789」「品番 0123456789」「受付番号は0123456789」
+    のように、ラベル＋助詞／空白を挟んで数字が続く場合に真を返す。
+    """
+    before = text_norm[max(0, start - window):start]
+    return _NEGATIVE_NUMBER_LABEL_END_RE.search(before) is not None
 
 
 def compute_my_number_check_digit(base11: str) -> int:
@@ -732,16 +757,26 @@ def _iter_pii_matches(text_norm):
     for m in _EMAIL_RE.finditer(text_norm):
         yield ("email", m.group(0), "")
     for m in _PHONE_HYPHEN_RE.finditer(text_norm):
+        if _preceded_by_negative_label(text_norm, m.start()):
+            continue
         yield ("phone", m.group(0), "")
     for m in _PHONE_MOBILE_RE.finditer(text_norm):
+        if _preceded_by_negative_label(text_norm, m.start()):
+            continue
         yield ("phone", m.group(0), "")
     for m in _PHONE_PLAIN_RE.finditer(text_norm):
+        if _preceded_by_negative_label(text_norm, m.start()):
+            continue
         yield ("phone", m.group(0), "")
     # 口座番号（ラベル付き7桁。ラベルと数字が離れていても拾う）
     for label_m in _BANK_LABEL_RE.finditer(text_norm):
         window = text_norm[label_m.end():label_m.end() + _BANK_WINDOW]
         digits_m = _BANK_DIGITS_RE.search(window)
         if digits_m:
+            # 窓内の数字の直前に受付番号などの別件ラベルがあれば除外する。
+            # （例：「口座のご案内です。受付番号は1234567です」の 1234567）
+            if _NEGATIVE_NUMBER_LABEL_RE.search(window[:digits_m.start()]):
+                continue
             yield ("bank_account", digits_m.group(1),
                    "「口座番号」などの表示の近くにある7桁")
     # マイナンバー（12桁：ラベル付き、または検査用数字が一致するもの）
@@ -941,7 +976,12 @@ def apply_pii_redactions(doc, selections) -> dict:
     戻り値: {"redacted": 墨消しした箇所数, "pages": 処理したページ数,
              "metadata_cleaned": 文書情報の値を直した件数,
              "annotations_deleted": 削除した注釈の件数,
-             "attachments_deleted": 削除した添付ファイルの件数}
+             "attachments_deleted": 削除した添付ファイルの件数,
+             "errors": [{"page": 1始まりのページ番号, "error": 例外の内容}]}
+    ページ単位で try/except を巻いてあるため、1ページで失敗しても
+    後続ページは続行し、失敗したページは errors に記録する
+    （Quick R1 指摘【1b】：以前はページ単位の try がなく、非 TypeError
+    例外が逃げて後続ページが未処理になっていた）。
     墨消しは物理削除（復旧不可）。呼び出し前に必ずユーザー確認を取ること。
     """
     redacted = 0
@@ -949,6 +989,7 @@ def apply_pii_redactions(doc, selections) -> dict:
     metadata_cleaned = 0
     annotations_deleted = 0
     attachments_deleted = 0
+    errors = []
     by_page = {}
     for sel in selections:
         source = sel.get("source", "page")
@@ -1047,29 +1088,44 @@ def apply_pii_redactions(doc, selections) -> dict:
     for page_no, rects in sorted(by_page.items()):
         page = doc[page_no - 1]
         clean_rects = []
-        for rect in rects:
-            r = fitz.Rect(rect)
-            if r.is_empty:
-                continue
-            page.add_redact_annot(r, fill=(1, 1, 1))
-            clean_rects.append(r)
-            redacted += 1
-        # 有効な矩形があったページだけ数える（累積の redacted で判定すると、
-        # 空の矩形だけのページも数えてしまうバグがあったため。ローカル側の修正を採用）。
-        if clean_rects:
-            pages_done.add(page_no)
+        added_annots = []
         try:
-            page.apply_redactions(
-                images=getattr(fitz, "PDF_REDACT_IMAGE_PIXELS", 0),
-                graphics=getattr(fitz, "PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED", 0),
-                text=getattr(fitz, "PDF_REDACT_TEXT_REMOVE", 0),
-            )
-        except TypeError:
-            page.apply_redactions()
+            for rect in rects:
+                r = fitz.Rect(rect)
+                if r.is_empty:
+                    continue
+                # 注釈の追加も try の内側で行う。apply_redactions が
+                # 失敗した場合は下の except で追加した注釈を消し、
+                # 未適用の墨消し注釈が文書に残らないようにする。
+                added_annots.append(page.add_redact_annot(r, fill=(1, 1, 1)))
+                clean_rects.append(r)
+            if clean_rects:
+                try:
+                    page.apply_redactions(
+                        images=getattr(fitz, "PDF_REDACT_IMAGE_PIXELS", 0),
+                        graphics=getattr(fitz, "PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED", 0),
+                        text=getattr(fitz, "PDF_REDACT_TEXT_REMOVE", 0),
+                    )
+                except TypeError:
+                    # 古い PyMuPDF では引数付き apply_redactions が
+                    # 使えないため既定値で再試行する。既定値の images は
+                    # PIXELS（2）なので、PIXELS 起因の失敗はここでも
+                    # 同じ例外になり、下の except でページ失敗として記録される。
+                    page.apply_redactions()
+                redacted += len(clean_rects)
+                pages_done.add(page_no)
+        except Exception as e:
+            for annot in added_annots:
+                try:
+                    page.delete_annot(annot)
+                except Exception:
+                    pass
+            errors.append({"page": page_no, "error": str(e)})
     return {"redacted": redacted, "pages": len(pages_done),
             "metadata_cleaned": metadata_cleaned,
             "annotations_deleted": annotations_deleted,
-            "attachments_deleted": attachments_deleted}
+            "attachments_deleted": attachments_deleted,
+            "errors": errors}
 
 
 # ============================================================

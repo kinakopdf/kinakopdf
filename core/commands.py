@@ -1292,6 +1292,97 @@ class ReplaceTocCommand(BaseCommand):
         self._apply(viewer, self.old_toc)
 
 
+class RedactDocInfoCommand(BaseCommand):
+    """文書情報・添付ファイルの個人情報墨消しを Undo/Redo 可能にするコマンド。
+
+    ページ内容は変えず、文書情報の値の直しと添付ファイルの削除だけを行う。
+    実行前に元の文書情報（全項目）と削除対象の添付ファイルの内容・説明を
+    バックアップする。Undo では文書情報を元に戻し、削除した添付ファイルを
+    復元する。Redo では墨消しを再適用する。
+    （Quick R1 指摘【3】：以前は文書全体の候補を文書に直接適用しており、
+    Undo 履歴に登録されなかった。）
+    保存後に Undo で個人情報が復旧しないよう irreversible_after_save=True
+    にする（保存時に HistoryManager がこのコマンドとそれ以前の履歴を破棄する）。
+    """
+
+    _META_KEYS = ("title", "author", "subject", "keywords",
+                  "creator", "producer", "creationDate", "modDate")
+
+    def __init__(self, doc, selections, irreversible_after_save=True):
+        super().__init__()
+        self.irreversible_after_save = bool(irreversible_after_save)
+        self.selections = [dict(s) for s in (selections or [])]
+        self.result = {"redacted": 0, "pages": 0, "metadata_cleaned": 0,
+                       "annotations_deleted": 0, "attachments_deleted": 0,
+                       "errors": []}
+        with FITZ_LOCK:
+            metadata = dict(doc.metadata or {})
+            self.old_metadata = {k: metadata[k] for k in self._META_KEYS
+                                 if metadata.get(k)}
+            self.old_attachments = {}
+            for sel in self.selections:
+                if sel.get("source") != "attachment":
+                    continue
+                name = sel.get("name") or ""
+                if not name or name in self.old_attachments:
+                    continue
+                try:
+                    if name not in (doc.embfile_names() or []):
+                        continue
+                    data = doc.embfile_get(name)
+                    try:
+                        info = doc.embfile_info(name) or {}
+                    except Exception:
+                        info = {}
+                    self.old_attachments[name] = (
+                        bytes(data), info.get("description") or None)
+                except Exception:
+                    pass
+
+    def dispose(self):
+        self.old_attachments = {}
+        self.selections = []
+
+    def _apply_redactions(self, viewer):
+        from core.accounting_tools import apply_pii_redactions
+
+        doc = viewer.current_pdf
+        if doc is None:
+            return self.result
+        self.result = apply_pii_redactions(doc, self.selections)
+        return self.result
+
+    def _refresh_viewer(self, viewer):
+        viewer.render_page(fit_view=False, rebuild_base=True)
+        viewer.pageSelectionChanged.emit(viewer.current_page_idx)
+
+    def redo(self, viewer):
+        self._apply_redactions(viewer)
+        self._refresh_viewer(viewer)
+
+    def undo(self, viewer):
+        doc = viewer.current_pdf
+        if doc is None:
+            return
+        with FITZ_LOCK:
+            try:
+                doc.set_metadata(dict(self.old_metadata))
+            except Exception:
+                pass
+            try:
+                existing = list(doc.embfile_names() or [])
+            except Exception:
+                existing = []
+            for name, (data, desc) in self.old_attachments.items():
+                if name in existing:
+                    continue
+                try:
+                    doc.embfile_add(name, data, desc=desc)
+                except Exception:
+                    pass
+        self._refresh_viewer(viewer)
+
+
 class FillFormFieldsCommand(BaseCommand):
     """フォーム入力を Undo/Redo 可能にするコマンド。
 

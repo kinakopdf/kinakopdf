@@ -48,6 +48,7 @@ from core.accounting_tools import (
     voucher_rows_to_csv,
     voucher_rows_to_xlsx,
 )
+from core.commands import RedactDocInfoCommand
 
 NOTE_OCR = ("※ 抽出結果は「候補」です。OCR の読み取り間違いがあります。"
             "出力前に一覧で必ず確認・修正してください。")
@@ -719,7 +720,8 @@ def show_pii_dialog(parent):
         layout.addWidget(QLabel("個人情報らしいパターンは見つかりませんでした。", dlg))
 
     note = QLabel("候補は自動では消えません。チェックしたものだけ、確認後に墨消しします。"
-                  "墨消しは物理削除で、保存後は復旧できません。"
+                  "墨消しは物理削除です。保存する前なら「元に戻す」で戻せますが、"
+                  "保存後は復旧できません。"
                   "口座番号は「口座番号」などの表示があるもの、マイナンバーは表示があるものか"
                   "検査用数字が一致するものだけを候補にしています。"
                   "文書情報・注釈・添付ファイルの中の個人情報も候補にします。"
@@ -752,14 +754,16 @@ def show_pii_dialog(parent):
             f"{c['kind_label']}（{'文書全体' if c['page'] == 0 else str(c['page']) + 'ページ'}）: {c['text']}"
             for c in selections)
         confirm_text = (f"次の {len(selections)} 件を墨消し（物理削除）します。"
+                        "保存する前なら「元に戻す」で戻せます。"
                         "保存後は復旧できません。よろしいですか？\n\n" + preview)
         if not _confirm(dlg, "確認", confirm_text):
             return
         try:
             # ページの候補を先に処理する。ページ分は一時文書で墨消ししてから
             # ReplacePagesContentCommand で Undo 可能に適用するため、
-            # 失敗しても文書は変わらない。文書全体の候補（文書情報・添付ファイル）は
-            # 文書に直接適用するため Undo はできないので、後から処理する。
+            # 失敗しても文書は変わらない。文書全体の候補（文書情報・添付ファイル）も
+            # RedactDocInfoCommand で Undo 可能に適用する
+            # （Quick R1 指摘【3】：以前は文書に直接適用するため Undo できなかった）。
             # （以前は文書全体分を先に適用していたため、ページ処理が失敗すると
             # 文書全体分だけ適用済みになっていた。）
             doc_selections = [c for c in selections
@@ -767,7 +771,9 @@ def show_pii_dialog(parent):
             page_selections = [c for c in selections
                                if c.get("source") not in ("metadata", "attachment")]
             res = {"redacted": 0, "pages": 0, "metadata_cleaned": 0,
-                   "annotations_deleted": 0, "attachments_deleted": 0}
+                   "annotations_deleted": 0, "attachments_deleted": 0,
+                   "errors": []}
+            page_errors = []
             if page_selections:
                 target_pages = sorted({int(c["page"]) for c in page_selections if c.get("rects")})
                 page_map = {orig: pos + 1 for pos, orig in enumerate(target_pages)}
@@ -783,8 +789,18 @@ def show_pii_dialog(parent):
                 res["redacted"] += page_res.get("redacted", 0)
                 res["pages"] += page_res.get("pages", 0)
                 res["annotations_deleted"] += page_res.get("annotations_deleted", 0)
+                # apply_pii_redactions は一時文書のページ番号で errors を
+                # 返すため、元のページ番号に戻してから報告する。
+                for err in page_res.get("errors", []):
+                    tmp_no = int(err.get("page", 0))
+                    orig_no = (target_pages[tmp_no - 1]
+                               if 1 <= tmp_no <= len(target_pages) else tmp_no)
+                    page_errors.append(f"{orig_no}ページ目（{err.get('error', '')}）")
             if doc_selections:
-                doc_res = apply_pii_redactions(doc, doc_selections)
+                doc_cmd = RedactDocInfoCommand(doc, doc_selections)
+                doc_cmd.redo(parent.viewer)
+                parent.viewer.history.push(doc_cmd)
+                doc_res = doc_cmd.result
                 parent._trial_mark_modified_and_refresh()
                 res["metadata_cleaned"] += doc_res.get("metadata_cleaned", 0)
                 res["attachments_deleted"] += doc_res.get("attachments_deleted", 0)
@@ -800,6 +816,8 @@ def show_pii_dialog(parent):
             parts.append(f"文書情報 {res['metadata_cleaned']} 件を直しました")
         if res["attachments_deleted"]:
             parts.append(f"添付ファイル {res['attachments_deleted']} 件を削除しました")
+        if page_errors:
+            parts.append("墨消しに失敗したページがあります: " + "、".join(page_errors))
         _info(dlg, "完了",
               "、".join(parts) + "。\n保存すると PDF に反映されます。")
         dlg.accept()

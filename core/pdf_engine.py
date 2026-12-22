@@ -852,6 +852,25 @@ class PDFDocumentManager:
                         work_doc.set_toc(toc)
                 except Exception:
                     logger.debug("Optional TOC copy skipped", exc_info=True)
+                # 添付ファイルは insert_pdf では引き継がれないため明示的に複製する。
+                # （Quick R1 指摘【5】：保存のたびに添付ファイルが消えていた。
+                # PyMuPDF 公式ドキュメントにも insert_pdf は Embedded Files を
+                # コピーしないと明記されている。）
+                # 復元対象は保存時点で source_doc に残っているものに限る。
+                # 墨消しで削除された添付は source_doc に無いため復活しない。
+                try:
+                    for _att_name in list(source_doc.embfile_names() or []):
+                        try:
+                            _att_data = source_doc.embfile_get(_att_name)
+                            _att_info = source_doc.embfile_info(_att_name) or {}
+                            work_doc.embfile_add(
+                                _att_name, _att_data,
+                                desc=_att_info.get("description") or None)
+                        except Exception:
+                            logger.debug("Attachment copy skipped: %s",
+                                       _att_name, exc_info=True)
+                except Exception:
+                    logger.debug("Optional attachment copy skipped", exc_info=True)
                 cls.bake_annotations_to_doc(work_doc, page_annotations, verify=True)
 
                 try:

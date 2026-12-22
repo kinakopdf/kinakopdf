@@ -9,6 +9,13 @@
   5. 【中】メタデータ・添付ファイル・注釈が未走査・未墨消し
   6. 【中】検出漏れ（マイナンバーの区切り表記、ハイフンなし固定電話、
      ラベルと数字が離れた口座番号）
+
+Quick R1 再監査（2026-12-22）の指摘に対する追加修正の回帰テスト:
+  1a. SMask 付き画像の墨消し（再現しなかったが回帰テストを追加）
+  1b. ページ単位の try/except と errors 報告
+  3. 文書情報・添付ファイルの墨消しの Undo/Redo（RedactDocInfoCommand）
+  5. save_safely での添付ファイル保持
+  6. 検出漏れ対策による新たな誤検出（否定ラベル方式）
 """
 import os
 import tempfile
@@ -23,6 +30,7 @@ from core.accounting_tools import (
     text_contains_pii,
     voucher_rows_to_csv,
 )
+from core.commands import HistoryManager, RedactDocInfoCommand
 from core.pdf_engine import PDFDocumentManager
 
 
@@ -231,8 +239,39 @@ class TestMetadataAnnotationAttachment(unittest.TestCase):
                 # 統合で採用した部分除去：個人情報でない部分は残ること。
                 self.assertIn("Taro", saved.metadata.get("author") or "")
                 self.assertIn("Call", saved.metadata.get("subject") or "")
-                # 添付ファイルは保存時に除去されること。
-                self.assertEqual(saved.embfile_count(), 0)
+                # 添付ファイルは保存時に残ること（Quick R1 指摘【5】の修正）。
+                # 個人情報を含む添付も、墨消しで削除されるまでは
+                # 保存で消えない（削除は墨消し操作の役目）。
+                self.assertEqual(saved.embfile_count(), 2)
+                self.assertEqual(set(saved.embfile_names()),
+                                 {"secret-090-1234-5678.txt", "normal.txt"})
+                self.assertEqual(saved.embfile_get("normal.txt"),
+                                 b"nothing here")
+            finally:
+                saved.close()
+
+    def test_save_safely_does_not_resurrect_deleted_attachment(self):
+        # Quick R1 指摘【5】：墨消しで削除した添付ファイルは、
+        # 保存時に復元対象にならないこと（source_doc に無いため）。
+        doc = self._make_doc()
+        cands = find_pii_candidates(doc)
+        att = [c for c in cands if c["source"] == "attachment"]
+        res = apply_pii_redactions(doc, att)
+        self.assertEqual(res["attachments_deleted"], 1)
+        self.assertEqual(doc.embfile_names(), ["normal.txt"])
+        with tempfile.TemporaryDirectory() as tmp:
+            src = os.path.join(tmp, "src.pdf")
+            out = os.path.join(tmp, "out.pdf")
+            doc.save(src)
+            doc.close()
+            src_doc = fitz.open(src)
+            _active, err = PDFDocumentManager.save_safely(
+                src_doc, {}, out, src)
+            self.assertIsNone(err)
+            src_doc.close()
+            saved = fitz.open(out)
+            try:
+                self.assertEqual(saved.embfile_names(), ["normal.txt"])
             finally:
                 saved.close()
 
@@ -337,9 +376,230 @@ class TestDetectionGaps(unittest.TestCase):
         doc = self._doc_with_text("金額 1234567円 です")
         self.assertEqual(self._texts_by_kind(doc, "bank_account"), [])
 
+    def test_bank_account_reception_number_not_flagged(self):
+        # Quick R1 指摘【6】(a)：「口座のご案内」＋受付番号の7桁は
+        # 口座番号としないこと（検証担当の再現ケース）。
+        doc = self._doc_with_text("口座のご案内です。受付番号は1234567です")
+        self.assertEqual(self._texts_by_kind(doc, "bank_account"), [])
+
+    def test_bank_account_order_number_not_flagged(self):
+        # Quick R1 指摘【6】(a)：口座の案内文中の注文番号の7桁も
+        # 口座番号としないこと。
+        doc = self._doc_with_text(
+            "口座の残高照会はこちら。注文番号 7654321 をお伝えください")
+        self.assertEqual(self._texts_by_kind(doc, "bank_account"), [])
+
+    def test_bank_account_number_far_outside_window_not_flagged(self):
+        # 窓（60文字）の外の7桁は拾わないこと（検証担当の再現ケース）。
+        # （1行がページ幅で切れて数字が落ちないよう、幅の広いページを使う）
+        doc = fitz.open()
+        page = doc.new_page(width=1200, height=842)
+        page.insert_text((72, 80), "口座" + "あ" * 61 + "1234567",
+                         fontsize=12, fontname="japan")
+        self.assertEqual(self._texts_by_kind(doc, "bank_account"), [])
+
+    def test_phone_reception_number_not_flagged(self):
+        # Quick R1 指摘【6】(b)：受付番号の0始まり10桁は
+        # 電話番号としないこと（検証担当の再現ケース）。
+        doc = self._doc_with_text("受付番号 0123456789")
+        self.assertEqual(self._texts_by_kind(doc, "phone"), [])
+
+    def test_phone_product_number_not_flagged(self):
+        # Quick R1 指摘【6】(b)：品番の0始まり10桁は電話番号としないこと。
+        doc = self._doc_with_text("品番 0123456789 の商品です")
+        self.assertEqual(self._texts_by_kind(doc, "phone"), [])
+
+    def test_phone_reception_number_with_particle_not_flagged(self):
+        # 「受付番号は0123456789です」のように助詞を挟む場合も除外すること。
+        doc = self._doc_with_text("受付番号は0123456789です")
+        self.assertEqual(self._texts_by_kind(doc, "phone"), [])
+
+    def test_phone_mobile_with_label_still_detected(self):
+        # 対照：連絡先の携帯番号は従来どおり検出すること。
+        doc = self._doc_with_text("連絡先 09012345678 まで")
+        self.assertIn("09012345678", self._texts_by_kind(doc, "phone"))
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestSmaskImageRedaction(unittest.TestCase):
+    """Quick R1 指摘【1a】の回帰テスト：SMask 付き画像の墨消し。
+
+    検証では再現しなかった（RGBA PNG の墨消しは正しく白塗りされる）が、
+    抽出画像の画素まで確認するテストを追加し、将来の退行を防ぐ。
+    検証スクリプト exp_a_smask.py と同じ作り（左半分が不透明・右半分が
+    半透明の赤ベタ RGBA PNG）で、左半分だけを墨消しする。
+    """
+
+    def _make_rgba_png(self, width=200, height=100):
+        pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, width, height), 1)
+        for y in range(height):
+            for x in range(width):
+                alpha = 255 if x < width // 2 else 128
+                pix.set_pixel(x, y, (255, 0, 0, alpha))
+        return pix.tobytes("png")
+
+    def test_smask_image_pixels_inside_rect_are_removed(self):
+        doc = fitz.open()
+        page = doc.new_page(width=400, height=300)
+        page.insert_image(fitz.Rect(50, 50, 250, 150),
+                          stream=self._make_rgba_png())
+        # SMask が付いていることを確認（RGBA PNG は RGB + SMask で入る）。
+        images = page.get_images(full=True)
+        self.assertEqual(len(images), 1)
+        self.assertNotEqual(images[0][1], 0)
+        res = apply_pii_redactions(
+            doc, [{"source": "page", "page": 1,
+                   "rects": [fitz.Rect(50, 50, 150, 150)]}])
+        self.assertEqual(res["redacted"], 1)
+        self.assertEqual(res["errors"], [])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "redacted.pdf")
+            doc.save(out, garbage=4, deflate=True, clean=True)
+            doc.close()
+            saved = fitz.open(out)
+            try:
+                page = saved[0]
+                # (A) 描画結果：墨消しした左半分は白、右半分は赤系が残る。
+                rend = page.get_pixmap(dpi=72)
+                self.assertEqual(rend.pixel(100, 100), (255, 255, 255))
+                self.assertNotEqual(rend.pixel(200, 100), (255, 255, 255))
+                # (B) 抽出画像の画素：白塗りで覆われただけでは漏れるため、
+                # 元画像の左半分の画素自体が白になっていることを確認する。
+                xref, smask = page.get_images(full=True)[0][:2]
+                base = fitz.Pixmap(saved, xref)
+                for x in (5, 50, 95):
+                    self.assertEqual(tuple(base.pixel(x, 50))[:3],
+                                     (255, 255, 255))
+                for x in (105, 150, 195):
+                    # 右半分は赤が残ること。墨消し時の再エンコードで
+                    # 255 が 251 のようにわずかにずれることがあるため、
+                    # 赤成分が十分大きいことで判定する。
+                    r, g, b = tuple(base.pixel(x, 50))[:3]
+                    self.assertGreaterEqual(r, 250)
+                    self.assertEqual((g, b), (0, 0))
+                if smask:
+                    mask = fitz.Pixmap(saved, smask)
+                    combo = fitz.Pixmap(base, mask)
+                    for x in (5, 50, 95):
+                        self.assertEqual(tuple(combo.pixel(x, 50))[:3],
+                                         (255, 255, 255))
+            finally:
+                saved.close()
+
+
+class TestPageRedactionErrors(unittest.TestCase):
+    """Quick R1 指摘【1b】の回帰テスト：ページ単位の失敗と errors 報告。
+
+    2ページ目だけ apply_redactions が失敗する場合、1ページ目は
+    墨消しされ、2ページ目は errors に記録され、後続ページが
+    未処理のまま放置されないこと。未適用の墨消し注釈が残らないこと。
+    """
+
+    def test_failed_page_recorded_and_other_pages_continue(self):
+        doc = fitz.open()
+        for _ in range(2):
+            page = doc.new_page(width=400, height=400)
+            page.insert_text((50, 50), "090-1234-5678", fontsize=12)
+        cands = find_pii_candidates(doc)
+        phones = [c for c in cands if c["kind"] == "phone"]
+        self.assertEqual(len(phones), 2)
+        orig_apply = fitz.Page.apply_redactions
+
+        def failing_apply(self, *args, **kwargs):
+            if self.number == 1:
+                raise ValueError("simulated failure")
+            return orig_apply(self, *args, **kwargs)
+
+        import unittest.mock as mock
+        with mock.patch.object(fitz.Page, "apply_redactions",
+                               failing_apply):
+            res = apply_pii_redactions(doc, phones)
+        self.assertEqual(res["redacted"], 1)
+        self.assertEqual(res["pages"], 1)
+        self.assertEqual(res["errors"],
+                         [{"page": 2, "error": "simulated failure"}])
+        # 1ページ目は墨消し済み、2ページ目は手つかず。
+        self.assertNotIn("090", doc[0].get_text())
+        self.assertIn("090-1234-5678", doc[1].get_text())
+        # 2ページ目に未適用の墨消し注釈が残っていないこと。
+        self.assertEqual(list(doc[1].annots() or []), [])
+        doc.close()
+
+    def test_successful_redaction_reports_no_errors(self):
+        doc = _make_image_doc()
+        cands = find_pii_candidates(doc)
+        phones = [c for c in cands if c["kind"] == "phone"]
+        res = apply_pii_redactions(doc, phones)
+        self.assertEqual(res["errors"], [])
+        doc.close()
+
+
+class TestRedactDocInfoUndo(unittest.TestCase):
+    """Quick R1 指摘【3】の回帰テスト：文書情報・添付ファイルの墨消しの
+    Undo/Redo（RedactDocInfoCommand）。
+
+    Mock の viewer と HistoryManager を使い、UI なしで履歴の動きを確認する。
+    """
+
+    def _make_viewer(self, doc):
+        import unittest.mock as mock
+        viewer = mock.Mock()
+        viewer.current_pdf = doc
+        viewer.current_page_idx = 0
+        return viewer
+
+    def test_metadata_and_attachment_redaction_is_undoable(self):
+        doc = TestMetadataAnnotationAttachment()._make_doc()
+        cands = find_pii_candidates(doc)
+        doc_sels = [c for c in cands
+                    if c.get("source") in ("metadata", "attachment")]
+        self.assertTrue(doc_sels)
+        viewer = self._make_viewer(doc)
+        hist = HistoryManager()
+        cmd = RedactDocInfoCommand(doc, doc_sels)
+        cmd.redo(viewer)
+        hist.push(cmd)
+        # 墨消し後：作成者の電話番号は消え、PII 添付は削除される。
+        self.assertNotIn("090", doc.metadata.get("author") or "")
+        self.assertEqual(doc.embfile_names(), ["normal.txt"])
+        self.assertEqual(cmd.result["metadata_cleaned"], 2)
+        self.assertEqual(cmd.result["attachments_deleted"], 1)
+        # Undo：元の文書情報と添付ファイルが戻る。
+        hist.undo(viewer)
+        self.assertEqual(doc.metadata.get("author"), "Taro 090-1234-5678")
+        self.assertEqual(doc.metadata.get("subject"), "Call 03-1234-5678")
+        self.assertEqual(set(doc.embfile_names()),
+                         {"secret-090-1234-5678.txt", "normal.txt"})
+        self.assertEqual(doc.embfile_get("secret-090-1234-5678.txt"),
+                         b"phone 090-9999-8888 inside")
+        # Redo：もう一度墨消しされる。
+        hist.redo(viewer)
+        self.assertNotIn("090", doc.metadata.get("author") or "")
+        self.assertEqual(doc.embfile_names(), ["normal.txt"])
+        doc.close()
+
+    def test_irreversible_command_discarded_after_save(self):
+        # 保存後は Undo で個人情報が復旧しないよう、履歴から破棄されること。
+        doc = TestMetadataAnnotationAttachment()._make_doc()
+        cands = find_pii_candidates(doc)
+        doc_sels = [c for c in cands
+                    if c.get("source") in ("metadata", "attachment")]
+        viewer = self._make_viewer(doc)
+        hist = HistoryManager()
+        cmd = RedactDocInfoCommand(doc, doc_sels)
+        cmd.redo(viewer)
+        hist.push(cmd)
+        self.assertEqual(len(hist.undo_stack), 1)
+        hist.discard_irreversible_after_save()
+        self.assertEqual(len(hist.undo_stack), 0)
+        # 破棄後の Undo は何もしない（個人情報は戻らない）。
+        hist.undo(viewer)
+        self.assertNotIn("090", doc.metadata.get("author") or "")
+        self.assertEqual(doc.embfile_names(), ["normal.txt"])
+        doc.close()
 
 
 class TestUndoRedoButtonSync(unittest.TestCase):
