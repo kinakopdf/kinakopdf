@@ -494,6 +494,36 @@ class TestPhotoDialogSmoke(unittest.TestCase):
         finally:
             dlg2.close()
 
+    def test_is_open_document_case_only_difference(self):
+        # 監査 A-6 の注記：コメントは「resolve＋normcase で吸収する」と
+        # 書いているが、実際の比較では normcase を呼んでいなかった。
+        # Windows で保存先を手入力し大文字小文字だけ違うと、ガードを
+        # すり抜けて開いている文書を置き換えてしまう。
+        # Linux の normcase は何もしないため、Windows 相当（小文字化）
+        # に差し替えて検証する。
+        import os
+        from unittest import mock
+
+        from ui.photo_to_pdf_dialog import PhotoToPdfDialog
+
+        # pathlib は大文字小文字の区別をプロセス内で一度だけ判定して
+        # キャッシュするため（pathlib._is_case_sensitive）、モック前に
+        # case-sensitive として確定させておく。確定させずに normcase
+        # をモックすると、Path 同士の比較まで大文字小文字を無視する
+        # ようになり、修正前のコードでも通ってしまう。
+        self.assertFalse(Path("/tmp/Doc/A") == Path("/tmp/Doc/a"))
+
+        dlg = PhotoToPdfDialog(open_document_path="/tmp/Doc/開いている.pdf")
+        try:
+            with mock.patch.object(
+                    os.path, "normcase", lambda p: p.lower()):
+                self.assertTrue(
+                    dlg._is_open_document("/tmp/DOC/開いている.PDF"))
+                self.assertFalse(
+                    dlg._is_open_document("/tmp/DOC/別の文書.PDF"))
+        finally:
+            dlg.close()
+
 
 if __name__ == "__main__":
     unittest.main()

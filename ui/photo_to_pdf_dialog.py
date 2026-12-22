@@ -5,6 +5,7 @@
 透視変換で切り抜き・傾き補正し、1枚＝1ページの A4 PDF を作る。
 処理本体は core/photo_to_pdf.py。
 """
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal
@@ -377,11 +378,9 @@ class PhotoToPdfDialog(QDialog):
         if not self._open_document_path:
             return False
         try:
-            return Path(filepath).resolve() == Path(
-                self._open_document_path).resolve()
+            return os.path.normcase(str(Path(filepath).resolve())) == (
+                os.path.normcase(str(Path(self._open_document_path).resolve())))
         except Exception:
-            import os
-
             return os.path.normcase(os.path.abspath(str(filepath))) == (
                 os.path.normcase(
                     os.path.abspath(self._open_document_path)))
