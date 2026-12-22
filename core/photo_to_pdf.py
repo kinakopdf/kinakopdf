@@ -404,12 +404,15 @@ def page_render_dpi(width_pt: float, height_pt: float,
     """ページサイズ（pt）に対して使うレンダリング DPI を返す。
 
     target_dpi を基準に、長辺が max_dim ピクセルを超えないよう下げる。
+    下限は 1dpi まで下げる。以前の下限 36dpi は、長辺 7200pt 超の
+    ページで上限を無効化していた（監査 A-2：14400×14400pt で dpi 36
+    に強制され 7200×7200px＝約207MB の QImage になっていた）。
     """
     longest_pt = max(float(width_pt), float(height_pt))
     if longest_pt <= 0:
         return float(target_dpi)
     dpi = min(float(target_dpi), max_dim * 72.0 / longest_pt)
-    return max(36.0, dpi)
+    return max(1.0, dpi)
 
 
 def _segments_cross(a, b, c, d) -> bool:

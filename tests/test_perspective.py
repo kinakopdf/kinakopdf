@@ -60,6 +60,20 @@ class TestPageRenderDpi(unittest.TestCase):
         self.assertAlmostEqual(4000.0 * dpi / 72.0, PAGE_RENDER_MAX_DIM,
                                places=3)
 
+    def test_very_huge_page_keeps_cap(self):
+        # 監査 A-2 の再現：14400×14400pt で 36dpi 下限が上限を
+        # 無効化し 7200×7200px になっていた。修正後は長辺が
+        # PAGE_RENDER_MAX_DIM を超えない。
+        from core.photo_to_pdf import PAGE_RENDER_MAX_DIM, page_render_dpi
+
+        dpi = page_render_dpi(14400.0, 14400.0)
+        self.assertLess(dpi, 36.0)
+        self.assertAlmostEqual(14400.0 * dpi / 72.0, PAGE_RENDER_MAX_DIM,
+                               places=3)
+        # さらに大きなページでも上限が守られること
+        dpi2 = page_render_dpi(100000.0, 50000.0)
+        self.assertLessEqual(100000.0 * dpi2 / 72.0, PAGE_RENDER_MAX_DIM)
+
 
 class TestBuildCorrectedImagePageDoc(unittest.TestCase):
     def tearDown(self):
