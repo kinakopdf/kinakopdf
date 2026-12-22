@@ -262,7 +262,9 @@ def _escape_csv_formula(value: str) -> str:
     """
     if not isinstance(value, str) or not value:
         return value
-    stripped = value.lstrip(" \t\r\n")
+    stripped = value.lstrip()
+    # lstrip() は引数なしで NBSP（\xa0）や全角スペースなどの Unicode 空白も除く。
+    # 半角空白類だけを除く書き方では "\xa0=cmd" が逃がされず式として実行された。
     if stripped and stripped[0] in "=+-@":
         return "'" + value
     return value

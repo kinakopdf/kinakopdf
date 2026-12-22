@@ -199,5 +199,28 @@ class TestFullPageScanImageWarning(unittest.TestCase):
         self.assertEqual(_image_warnings(doc, phone), [])
 
 
+class TestCsvEscapeNbsp(unittest.TestCase):
+    def test_nbsp_leading_formula_is_escaped(self):
+        """NBSP（\xa0）の直後に = があるセルは逃がされること。"""
+        self.assertEqual(_escape_csv_formula("\xa0=cmd"), "'\xa0=cmd")
+        self.assertEqual(_escape_csv_formula("\xa0@evil"), "'\xa0@evil")
+
+    def test_nbsp_leading_formula_in_csv_output(self):
+        """CSV 出力でも NBSP 付きの式セルが逃がされること。"""
+        rows = [{"file": "a.pdf", "date": "", "vendor": "\xa0=cmd|' /C calc'!A0",
+                 "amount": None, "invoice_no": "", "note": ""}]
+        parsed = list(csv.reader(io.StringIO(voucher_rows_to_csv(rows))))
+        self.assertEqual(parsed[1][2], "'\xa0=cmd|' /C calc'!A0")
+
+    def test_ideographic_space_leading_formula_is_escaped(self):
+        """全角スペース（\u3000）の直後の式も逃がされること。"""
+        self.assertEqual(_escape_csv_formula("\u3000=cmd"), "'\u3000=cmd")
+
+    def test_normal_cells_unchanged(self):
+        """式でないセルは変わらないこと。"""
+        self.assertEqual(_escape_csv_formula("\xa0普通の文字"), "\xa0普通の文字")
+        self.assertEqual(_escape_csv_formula("株式会社きなこ商事"), "株式会社きなこ商事")
+
+
 if __name__ == "__main__":
     unittest.main()
