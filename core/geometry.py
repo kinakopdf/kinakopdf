@@ -67,8 +67,16 @@ def normalize_page_rotation(page):
 
                 cmd = (_format_g((1, 0, 0, 1, tx, ty)) + " cm ").encode("utf8")
                 TOOLS._insert_contents(page, cmd, False)
-            except Exception:
-                pass
+            except Exception as exc:
+                # 以前は except: pass で無言で握りつぶっていたため、
+                # 挿入に失敗しても正常復帰し、文字位置が 100pt ずれた
+                # ままのページが無言で出力されていた（監査 A-5）。
+                # ここで失敗したら必ず伝える。呼び出し側5か所はすべて
+                # 例外をユーザーへ表示する経路につなげている。
+                raise RuntimeError(
+                    "ページの回転補正（内容の平行移動）に失敗しました。"
+                    "このまま続けると文字の位置がずれるため、処理を中止します。"
+                ) from exc
 
 RGBTuple = Tuple[float, float, float]
 PointTuple = Tuple[float, float]

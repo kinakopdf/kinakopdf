@@ -612,6 +612,50 @@ class TestRotatedCropBoxPage(unittest.TestCase):
         doc.close()
         return fitz.open(tmp.name)
 
+    def test_normalize_insert_failure_is_not_swallowed(self):
+        # 監査 A-5 の再現：平行移動コマンドの挿入に失敗したとき、
+        # 以前は except: pass で無言で正常復帰し、文字位置が 100pt
+        # ずれたままのページが出力されていた。修正後は例外で伝える。
+        from unittest import mock
+
+        import pymupdf
+
+        from core.geometry import normalize_page_rotation
+
+        doc = self._make_rotated_crop_doc()
+        try:
+            work = fitz.open()
+            try:
+                work.insert_pdf(doc, from_page=0, to_page=0)
+                page = work[0]
+                with mock.patch.object(
+                        pymupdf.TOOLS, "_insert_contents",
+                        side_effect=RuntimeError("insert failed")):
+                    with self.assertRaises(RuntimeError):
+                        normalize_page_rotation(page)
+            finally:
+                work.close()
+        finally:
+            doc.close()
+
+    def test_deskew_build_propagates_normalize_failure(self):
+        # 傾き補正の土台でも、回転正規化の失敗は黙って通さないこと。
+        from unittest import mock
+
+        import pymupdf
+
+        from core.deskew import build_deskewed_pages_doc
+
+        doc = self._make_rotated_crop_doc()
+        try:
+            with mock.patch.object(
+                    pymupdf.TOOLS, "_insert_contents",
+                    side_effect=RuntimeError("insert failed")):
+                with self.assertRaises(RuntimeError):
+                    build_deskewed_pages_doc(doc, [0], [0.0])
+        finally:
+            doc.close()
+
     def test_normalize_preserves_visible_view(self):
         from core.geometry import normalize_page_rotation
 
