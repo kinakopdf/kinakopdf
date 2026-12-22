@@ -42,6 +42,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSizePolicy,
@@ -721,7 +722,16 @@ class PageManager(QDockWidget):
         self.btn_open_sub.clicked.connect(self.open_sub_pdf)
         self.btn_insert_selected.clicked.connect(self.insert_selected_sub_pages)
 
+        # 通常の「最近のファイル」履歴からサブPDFを選ぶボタン
+        self.btn_sub_history = QPushButton("🕘 履歴")
+        self.btn_sub_history.setToolTip(
+            "最近開いたファイルの一覧から、サブPDFとして開きます")
+        self.menu_sub_history = QMenu(self)
+        self.menu_sub_history.aboutToShow.connect(self._refresh_sub_history_menu)
+        self.btn_sub_history.setMenu(self.menu_sub_history)
+
         sub_buttons.addWidget(self.btn_open_sub)
+        sub_buttons.addWidget(self.btn_sub_history)
         sub_buttons.addWidget(self.btn_insert_selected)
         sub_buttons.addStretch(1)
         sub_body_layout.addLayout(sub_buttons)
@@ -1594,6 +1604,26 @@ class PageManager(QDockWidget):
         )
         if filepath:
             self.load_sub_pdf_from_path(filepath)
+
+    def _refresh_sub_history_menu(self):
+        """サブPDF用の履歴メニューを、通常の最近のファイル一覧で組み直す。"""
+        menu = self.menu_sub_history
+        menu.clear()
+        try:
+            recent = self.main._get_recent_files()
+        except Exception:
+            recent = []
+        existing = [p for p in recent if p and Path(p).is_file()]
+        if not existing:
+            act = menu.addAction("（履歴がありません）")
+            act.setEnabled(False)
+            return
+        for path in existing:
+            act = menu.addAction(Path(path).name)
+            act.setToolTip(path)
+            act.triggered.connect(
+                lambda _checked=False, p=path: self.load_sub_pdf_from_path(p)
+            )
 
     def load_sub_pdf_from_path(self, filepath):
         doc = self.main.open_pdf_with_password(filepath)

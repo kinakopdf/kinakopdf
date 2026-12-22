@@ -527,6 +527,30 @@ def build_windows_open_command(main_script_path: Optional[str] = None) -> Tuple[
     return f'"{py_exe}" "{script_path}" "%1"', icon_spec
 
 
+def is_packaged_app() -> bool:
+    """Microsoft Store等のMSIXパッケージとして実行中かどうかを返す。
+
+    パッケージ版では、アプリが自分でレジストリへ書いた関連付けが
+    仮想化されてエクスプローラーに届かず、PDFファイルのアイコンが
+    白紙になることがある。関連付けは manifest（windows.fileTypeAssociation）
+    側で宣言するのが正規の方法なので、呼び出し側はこの判定で処理を切り替える。
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        length = ctypes.c_uint32(0)
+        # GetCurrentPackageFullName: パッケージ外では 15700
+        # (APPMODEL_ERROR_NO_PACKAGE) を返す
+        result = ctypes.windll.kernel32.GetCurrentPackageFullName(
+            ctypes.byref(length), None
+        )
+        return result != 15700
+    except Exception:
+        return False
+
+
 def register_as_windows_pdf_handler(main_script_path: Optional[str] = None) -> str:
     """
     管理者権限不要の HKEY_CURRENT_USER に、
