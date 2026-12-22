@@ -3544,10 +3544,11 @@ class PDFViewer(QGraphicsView):
             ]
             if folders:
                 event.acceptProposedAction()
-                folder = folders[0]
-                QTimer.singleShot(
-                    0, lambda f=folder: self.folderDroppedOnViewer.emit(f)
-                )
+                # 複数フォルダの同時ドロップは全件処理する（1件ずつ順に読み込む）。
+                for folder in folders:
+                    QTimer.singleShot(
+                        0, lambda f=folder: self.folderDroppedOnViewer.emit(f)
+                    )
                 return
         super().dropEvent(event)
 
