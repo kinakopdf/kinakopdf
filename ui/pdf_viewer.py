@@ -1067,6 +1067,11 @@ class PDFViewer(QGraphicsView):
     def _update_search_highlight_items(self):
         # スクロール表示では、見えているページが変わっていなければ
         # 描き直しを省く（スクロール中の連続した呼び出し対策）。
+        # 鍵に _scroll_signature（ページ構成の署名）を入れるのは、
+        # ページの追加・削除・回転・トリミングで _scroll_page_rects が
+        # 変わったときに、見えているページの集合が同じでも描き直すため。
+        # ズームや窓の大きさの変更では _render_scroll_view が
+        # search_highlight_group を None にするので、そちらで無効化される。
         visible_pages = None
         cache_key = None
         if self.scroll_mode and self.current_pdf and self.search_results:
@@ -1075,6 +1080,7 @@ class PDFViewer(QGraphicsView):
                 frozenset(visible_pages),
                 self.current_search_idx,
                 self._search_results_gen,
+                self._scroll_signature,
             )
             if (
                 cache_key == self._search_hl_cache_key
