@@ -57,6 +57,39 @@ def _to_half_digits(text: str) -> str:
     return str(text).translate(_FULLWIDTH_DIGITS)
 
 
+def _remove_normalized_match(value: str, matched: str) -> str:
+    """正規化（NFKC）後の文字列で見つかった matched を、生文字列から取り除く。
+
+    検出は _norm 済みの文字列で行うため、matched は正規化済み（半角）。
+    生文字列は全角のままのことがあり、正規化後の位置と生文字列の位置は
+    ずれるため、正規化後の各文字が生文字列の何文字目に対応するかを
+    たどってから取り除く。matched 以外の生文字列の部分は変えない。
+    見つからなければ value をそのまま返す。
+    """
+    if not value or not matched:
+        return value
+    raw_index = []
+    for i, ch in enumerate(value):
+        for _ in unicodedata.normalize("NFKC", ch):
+            raw_index.append(i)
+    norm = "".join(unicodedata.normalize("NFKC", ch) for ch in value)
+    parts = []
+    cursor_raw = 0
+    cursor_norm = 0
+    while True:
+        pos = norm.find(matched, cursor_norm)
+        if pos < 0:
+            break
+        end = pos + len(matched)
+        start_raw = raw_index[pos]
+        end_raw = raw_index[end - 1]
+        parts.append(value[cursor_raw:start_raw])
+        cursor_raw = end_raw + 1
+        cursor_norm = end
+    parts.append(value[cursor_raw:])
+    return "".join(parts)
+
+
 # ============================================================
 # 8. 証憑（請求書・領収書）からの項目抽出
 # ============================================================
@@ -900,9 +933,14 @@ def apply_pii_redactions(doc, selections) -> dict:
             except Exception:
                 continue
             value = metadata.get(meta_key) or ""
-            if matched not in value:
+            # 検出は _norm 済み（半角化）の文字列で行うため、matched は半角。
+            # 生の値が全角（０３-１２３４-５６７８など）のままだと
+            # `matched not in value` が真になり除去されなかった。
+            # 正規化した位置で比較・除去する（他の全角文字はそのまま残す）。
+            new_value = _remove_normalized_match(value, matched)
+            if new_value == value:
                 continue
-            metadata[meta_key] = value.replace(matched, "")
+            metadata[meta_key] = new_value
             try:
                 allowed_keys = ("title", "author", "subject", "keywords",
                                 "creator", "producer", "creationDate", "modDate")
@@ -946,7 +984,9 @@ def apply_pii_redactions(doc, selections) -> dict:
                     content = (annot.info or {}).get("content") or ""
                 except Exception:
                     continue
-                if matched and matched not in content:
+                # メタデータと同じく、検出は _norm 済みの文字列で行うため
+                # 全角の注釈内容にも matched（半角）が含まれるか正規化して比べる。
+                if matched and matched not in _norm(content):
                     continue
                 if rects:
                     try:
