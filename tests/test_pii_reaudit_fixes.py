@@ -85,6 +85,47 @@ class TestFullwidthMetadataAnnotation(unittest.TestCase):
         self.assertGreaterEqual(res.get("annotations_deleted", 0), 1)
         self.assertIsNone(page.first_annot)
 
+    def test_fullwidth_author_only_with_title_is_redacted(self):
+        """著者が全角の電話番号だけでも、タイトルがあると除去されること。
+
+        値全体が個人情報だと空になるキーを set_metadata の辞書から
+        除いていたため、他の文書情報があると古い値が書き戻されて
+        残っていた（metadata_cleaned=1 を返すのに author が残る）。
+        """
+        doc = _make_doc_with_lines(["本文には何もありません"])
+        doc.set_metadata({"title": "請求書", "author": "０３-１２３４-５６７８"})
+        cands = find_pii_candidates(doc)
+        meta = [c for c in cands if c.get("source") == "metadata"]
+        self.assertEqual([c["text"] for c in meta], ["03-1234-5678"])
+        res = apply_pii_redactions(doc, meta)
+        self.assertGreaterEqual(res.get("metadata_cleaned", 0), 1)
+        self.assertEqual(doc.metadata.get("author", ""), "")
+        self.assertEqual(doc.metadata.get("title", ""), "請求書")
+
+    def test_halfwidth_author_only_with_title_is_redacted(self):
+        """半角の電話番号だけの著者も、タイトルがあると除去されること。"""
+        doc = _make_doc_with_lines(["本文には何もありません"])
+        doc.set_metadata({"title": "請求書", "author": "03-1234-5678"})
+        cands = find_pii_candidates(doc)
+        meta = [c for c in cands if c.get("source") == "metadata"]
+        res = apply_pii_redactions(doc, meta)
+        self.assertGreaterEqual(res.get("metadata_cleaned", 0), 1)
+        self.assertEqual(doc.metadata.get("author", ""), "")
+        self.assertEqual(doc.metadata.get("title", ""), "請求書")
+
+    def test_both_metadata_values_fully_pii_are_redacted(self):
+        """タイトルと著者の両方が電話番号だけの場合、両方とも空になること。"""
+        doc = _make_doc_with_lines(["本文には何もありません"])
+        doc.set_metadata({"title": "０３-１２３４-５６７８",
+                          "author": "０３-１２３４-５６７８"})
+        cands = find_pii_candidates(doc)
+        meta = [c for c in cands if c.get("source") == "metadata"]
+        self.assertEqual(len(meta), 2)
+        res = apply_pii_redactions(doc, meta)
+        self.assertEqual(res.get("metadata_cleaned", 0), 2)
+        self.assertEqual(doc.metadata.get("title", ""), "")
+        self.assertEqual(doc.metadata.get("author", ""), "")
+
 
 class TestFullPageScanImageWarning(unittest.TestCase):
     def _scan_page_doc(self):
