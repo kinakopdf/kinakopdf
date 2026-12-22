@@ -420,6 +420,78 @@ class TestDetectionGaps(unittest.TestCase):
         self.assertIn("09012345678", self._texts_by_kind(doc, "phone"))
 
 
+class TestNegativeLabelFalseNegatives(unittest.TestCase):
+    """Quick R1b 指摘【5】の回帰テスト：否定ラベル方式による見逃しの是正。
+
+    「受付番号 0123456789」のような誤検出を避けつつ、否定ラベルの
+    直後の本物の電話番号・口座番号を見逃さないこと。両立のしかたは
+    core/accounting_tools.py の否定ラベルまわりの注記を参照。
+    """
+    def _doc_with_text(self, text):
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 80), text, fontsize=12, fontname="japan")
+        return doc
+
+    def _texts_by_kind(self, doc, kind):
+        cands = find_pii_candidates(doc)
+        doc.close()
+        return [c["text"] for c in cands if c["kind"] == kind]
+
+    def test_landline_after_reception_label_detected(self):
+        # Quick R1b 項目5の見逃し例そのもの：受付番号の直後の本物の
+        # 固定電話 0312345678 を検出すること。
+        doc = self._doc_with_text(
+            "受付番号は0312345678です。本当の電話はこちら")
+        self.assertIn("0312345678", self._texts_by_kind(doc, "phone"))
+
+    def test_hyphen_phone_after_reception_label_detected(self):
+        # ハイフン付き電話は、否定ラベルが前にあっても候補に残すこと。
+        doc = self._doc_with_text("受付番号は03-1234-5678です")
+        self.assertIn("03-1234-5678", self._texts_by_kind(doc, "phone"))
+
+    def test_mobile_after_reception_label_detected(self):
+        # 携帯は、否定ラベルが前にあっても候補に残すこと。
+        doc = self._doc_with_text("受付番号は09012345678です")
+        self.assertIn("09012345678", self._texts_by_kind(doc, "phone"))
+
+    def test_dummy_numbers_after_label_still_excluded(self):
+        # 0123456789（昇順）・9876543210（降順）・0000000000（ゾロ目）の
+        # ようなダミーらしい並びは、否定ラベルの直後では除外し続けること。
+        for num in ("0123456789", "9876543210", "0000000000"):
+            doc = self._doc_with_text(f"受付番号 {num}")
+            self.assertEqual(self._texts_by_kind(doc, "phone"), [],
+                             msg=f"dummy number {num} should be excluded")
+
+    def test_non_dummy_plain_number_after_label_detected(self):
+        # ダミーらしい並びでない平文10桁は、否定ラベルの直後でも
+        # 候補に残すこと（見逃しより誤検出を許す設計。ユーザーが
+        # 一覧で確認除外できる）。
+        doc = self._doc_with_text("受付番号は0312345679です")
+        self.assertIn("0312345679", self._texts_by_kind(doc, "phone"))
+
+    def test_bank_account_chain_after_reception_number(self):
+        # 口座の連鎖見逃し：口座ラベルが1つだけで、窓内の最初の7桁が
+        # 受付番号でも、後ろの本物の口座番号を拾うこと。
+        doc = self._doc_with_text(
+            "口座のご案内です。受付番号は1234567です。お振込先は7654321です")
+        self.assertIn("7654321", self._texts_by_kind(doc, "bank_account"))
+
+    def test_bank_account_reception_number_far_label_still_excluded(self):
+        # 受付番号と数字の間に言葉が入る場合も、従来どおり除外すること
+        # （7桁が1つの場合は窓全体を見る従来の動きを保つ）。
+        doc = self._doc_with_text(
+            "口座のご案内です。受付番号は、確認のため1234567です")
+        self.assertEqual(self._texts_by_kind(doc, "bank_account"), [])
+
+    def test_safety_net_follows_same_logic(self):
+        # 保存時の安全網（text_contains_pii）も同じ判定を使うこと。
+        # 本物の番号は安全網でも拾い、ダミーらしい番号は拾わない。
+        self.assertTrue(text_contains_pii("受付番号は0312345678です"))
+        self.assertTrue(text_contains_pii("受付番号は03-1234-5678です"))
+        self.assertFalse(text_contains_pii("受付番号 0123456789"))
+
+
 if __name__ == "__main__":
     unittest.main()
 

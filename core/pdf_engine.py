@@ -3,6 +3,7 @@
 import copy
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -34,6 +35,60 @@ from core.geometry import (
     raw_pdf_to_view_point,
     raw_rect_to_view_rect,
 )
+
+
+# PDF の日付文字列（D:YYYYMMDDHHmmSS + 任意のタイムゾーン）。
+# embfile_info() が返す creationDate / modDate の形式。
+_PDF_DATE_RE = re.compile(r"^D:\d{14}(?:Z|[+-]\d{2}'\d{2}')?$")
+
+
+def embedded_file_stream_xrefs(doc):
+    """Type が /EmbeddedFile のストリームの xref をすべて返す。
+
+    embfile_add() には作成日・更新日を指定する引数がなく、追加した
+    添付ファイルの日付は追加時点になる。日付を書き戻すには対象の
+    EmbeddedFile ストリームの xref が要るため、追加前後の集合の差で
+    特定する。
+    """
+    found = set()
+    try:
+        for xref in range(1, doc.xref_length()):
+            try:
+                _kind, value = doc.xref_get_key(xref, "Type")
+            except Exception:
+                continue
+            if value == "/EmbeddedFile":
+                found.add(xref)
+    except Exception:
+        pass
+    return found
+
+
+def restore_embfile_dates(doc, stream_xref, info):
+    """EmbeddedFile ストリームの /Params に作成日・更新日を書き戻す。
+
+    embfile_info() が返した creationDate / modDate を、添付ファイル
+    本体（EmbeddedFile ストリーム辞書の /Params）の /CreationDate /
+    /ModDate に xref_set_key で書き戻す。日付は Filespec 辞書ではなく
+    EmbeddedFile ストリームの /Params に置かれる。
+    形式が PDF の日付文字列でないものは書き込まない。書き戻しに
+    失敗しても例外を上げない（日付が追加時点になるだけの従来の
+    挙動に戻る）。
+    """
+    if not stream_xref or not info:
+        return False
+    restored = False
+    for key, pdf_key in (("creationDate", "Params/CreationDate"),
+                         ("modDate", "Params/ModDate")):
+        value = info.get(key)
+        if not value or not _PDF_DATE_RE.match(str(value)):
+            continue
+        try:
+            doc.xref_set_key(stream_xref, pdf_key, "(%s)" % value)
+            restored = True
+        except Exception:
+            pass
+    return restored
 
 
 class PDFDocumentManager:
@@ -863,9 +918,18 @@ class PDFDocumentManager:
                         try:
                             _att_data = source_doc.embfile_get(_att_name)
                             _att_info = source_doc.embfile_info(_att_name) or {}
+                            _before = embedded_file_stream_xrefs(work_doc)
                             work_doc.embfile_add(
                                 _att_name, _att_data,
                                 desc=_att_info.get("description") or None)
+                            # embfile_add には日付指定の引数がないため、
+                            # 元の作成日・更新日を低レベルで書き戻す
+                            # （Quick R1b 指摘【項目4】）。書き戻せない
+                            # 場合は追加時点の日付になる（従来の挙動）。
+                            _new = embedded_file_stream_xrefs(work_doc) - _before
+                            if len(_new) == 1:
+                                restore_embfile_dates(
+                                    work_doc, _new.pop(), _att_info)
                         except Exception:
                             logger.debug("Attachment copy skipped: %s",
                                        _att_name, exc_info=True)

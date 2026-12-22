@@ -1296,11 +1296,14 @@ class RedactDocInfoCommand(BaseCommand):
     """文書情報・添付ファイルの個人情報墨消しを Undo/Redo 可能にするコマンド。
 
     ページ内容は変えず、文書情報の値の直しと添付ファイルの削除だけを行う。
-    実行前に元の文書情報（全項目）と削除対象の添付ファイルの内容・説明を
-    バックアップする。Undo では文書情報を元に戻し、削除した添付ファイルを
-    復元する。Redo では墨消しを再適用する。
+    実行前に元の文書情報（全項目）と削除対象の添付ファイルの内容・説明・
+    作成日・更新日をバックアップする。Undo では文書情報を元に戻し、
+    削除した添付ファイルを日付も含めて復元する。Redo では墨消しを再適用する。
     （Quick R1 指摘【3】：以前は文書全体の候補を文書に直接適用しており、
     Undo 履歴に登録されなかった。）
+    （Quick R1b 指摘【項目4】：embfile_add には日付指定がないため、
+    Undo での添付復元でも作成日・更新日を低レベルで書き戻す。
+    書き戻せない場合は追加時点の日付になる。）
     保存後に Undo で個人情報が復旧しないよう irreversible_after_save=True
     にする（保存時に HistoryManager がこのコマンドとそれ以前の履歴を破棄する）。
     """
@@ -1335,7 +1338,8 @@ class RedactDocInfoCommand(BaseCommand):
                     except Exception:
                         info = {}
                     self.old_attachments[name] = (
-                        bytes(data), info.get("description") or None)
+                        bytes(data), info.get("description") or None,
+                        info.get("creationDate"), info.get("modDate"))
                 except Exception:
                     pass
 
@@ -1373,11 +1377,27 @@ class RedactDocInfoCommand(BaseCommand):
                 existing = list(doc.embfile_names() or [])
             except Exception:
                 existing = []
-            for name, (data, desc) in self.old_attachments.items():
+            try:
+                from core.pdf_engine import (
+                    embedded_file_stream_xrefs,
+                    restore_embfile_dates,
+                )
+            except Exception:
+                embedded_file_stream_xrefs = None
+                restore_embfile_dates = None
+            for name, (data, desc, cdate, mdate) in self.old_attachments.items():
                 if name in existing:
                     continue
                 try:
+                    _before = (embedded_file_stream_xrefs(doc)
+                               if embedded_file_stream_xrefs else set())
                     doc.embfile_add(name, data, desc=desc)
+                    if embedded_file_stream_xrefs and restore_embfile_dates:
+                        _new = embedded_file_stream_xrefs(doc) - _before
+                        if len(_new) == 1:
+                            restore_embfile_dates(
+                                doc, _new.pop(),
+                                {"creationDate": cdate, "modDate": mdate})
                 except Exception:
                     pass
         self._refresh_viewer(viewer)

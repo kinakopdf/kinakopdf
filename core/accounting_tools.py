@@ -694,6 +694,28 @@ _BANK_WINDOW = 60
 # 窓を狭めたり「口座」単語だけの一致をやめたりする案は、
 # 既存の検出（窓60を前提にするテスト・支店名を挟む口座番号）を
 # 壊すため採用しない。否定ラベル方式は (a)(b) で共通化してある。
+#
+# Quick R1b 指摘【5】（否定ラベル方式が新たな見逃しを生む）への対応。
+# 「受付番号は0312345678です。本当の電話はこちら」のように、
+# 否定ラベルの直後の数字が本物の電話番号の場合もあり、距離だけでは
+# 誤検出例「受付番号 0123456789」と区別できない（どちらもラベルの
+# 1文字後に数字がある）。そのため除外の適用を次のように絞る。
+#  - ハイフン付き電話・携帯（090/080/070/050）は、それ自体が電話で
+#    ある確度が高いため、否定ラベルが前にあっても候補に残す。
+#  - 平文10桁は、否定ラベルの直後にあっても、検査用・ダミーらしい
+#    並び（連番・ゾロ目）でない限り候補に残す。0123456789 は
+#    0〜9の昇順そのもので、実在の電話番号としてはまず現れない。
+#    なお市外局番の妥当性だけでは区別できない。0123456789 は
+#    0123（千歳市ほか）＋6桁とも読める正式にあり得る形で、
+#    0120＋6桁の形でもない（4桁目が 3 で 0 ではない）。
+#    そのため局番表による判定は採用しない。
+#  - 口座番号は、窓内の最初の7桁が否定ラベル付きでも、後ろに
+#    否定ラベルの付いていない7桁があればそちらを拾う（連鎖見逃しの防止）。
+#    判定は「直前の7桁からの区間」に否定ラベルがあるかどうかで行い、
+#    7桁が1つだけの場合は従来の動き（窓全体を見る）と変わらない。
+# 除外し続けるのは「否定ラベル直後のダミーらしい平文10桁」と
+# 「否定ラベル付きの7桁」だけで、見逃しより誤検出を許す方向に寄せてある。
+# （墨消しツールでは見逃し＝情報漏洩で、誤検出はユーザーが確認除外できる。）
 _NEGATIVE_NUMBER_LABELS = (
     r"受付番号|注文番号|整理番号|品番|管理番号|顧客番号|会員番号|"
     r"伝票番号|申込番号|予約番号"
@@ -702,6 +724,25 @@ _NEGATIVE_NUMBER_LABEL_RE = re.compile(
     r"(?:" + _NEGATIVE_NUMBER_LABELS + r")")
 _NEGATIVE_NUMBER_LABEL_END_RE = re.compile(
     r"(?:" + _NEGATIVE_NUMBER_LABELS + r")[はの：:・\s]*$")
+
+
+def _looks_like_dummy_number(digits: str) -> bool:
+    """検査用・ダミーらしい数字の並びかどうか。
+
+    0123456789（0〜9の昇順）、9876543210（降順）、0000000000
+    （ゾロ目）のように、実在の電話番号としてはまず現れない並びの
+    場合に真を返す。否定ラベル直後の平文10桁を候補から外すのは
+    この場合だけにする（Quick R1b 指摘【5】）。
+    """
+    digits = str(digits or "")
+    if len(digits) < 2:
+        return False
+    if len(set(digits)) == 1:
+        return True
+    nums = [int(ch) for ch in digits]
+    ascending = all(nums[i + 1] == nums[i] + 1 for i in range(len(nums) - 1))
+    descending = all(nums[i + 1] == nums[i] - 1 for i in range(len(nums) - 1))
+    return ascending or descending
 
 
 def _preceded_by_negative_label(text_norm, start, window=12):
@@ -753,32 +794,49 @@ def _iter_pii_matches(text_norm):
     (kind, matched_text, note) のタプルで列挙する。
     ページ本文・メタデータ・注釈・添付ファイル内容・保存時のメタデータ
     除去判定で共通に使う（ローカル側の共通化を採用）。
+    否定ラベルによる除外は、強い電話パターン（ハイフン付き・携帯）と
+    ダミーらしくない平文10桁には適用しない（Quick R1b 指摘【5】）。
+    この緩めの判定は保存時の安全網にもそのまま効き、取りこぼし
+    （漏れ）を減らす方向に働く。安全網では漏れの方が問題が大きいため、
+    一覧と安全網で扱いを分ける必要はない。ダミーらしい番号だけは
+    両方で除外されるが、実在の個人情報ではないため害はない。
     """
     for m in _EMAIL_RE.finditer(text_norm):
         yield ("email", m.group(0), "")
+    # ハイフン付き電話と携帯は、それ自体が電話である確度が高いため、
+    # 否定ラベル（受付番号など）が前にあっても候補に残す。
+    # （Quick R1b 指摘【5】：「受付番号は03-1234-5678です」や
+    # 「受付番号は09012345678です」の見逃しを防ぐ。）
     for m in _PHONE_HYPHEN_RE.finditer(text_norm):
-        if _preceded_by_negative_label(text_norm, m.start()):
-            continue
         yield ("phone", m.group(0), "")
     for m in _PHONE_MOBILE_RE.finditer(text_norm):
-        if _preceded_by_negative_label(text_norm, m.start()):
-            continue
         yield ("phone", m.group(0), "")
+    # 平文10桁は、否定ラベルの直後にあっても、ダミーらしい並び
+    # （0123456789 のような連番・ゾロ目）でない限り候補に残す。
+    # （Quick R1b 指摘【5】：「受付番号は0312345678です」の見逃しを防ぐ。
+    # 数字の並び以外に両者を区別する手がかりはない。）
     for m in _PHONE_PLAIN_RE.finditer(text_norm):
-        if _preceded_by_negative_label(text_norm, m.start()):
+        if (_preceded_by_negative_label(text_norm, m.start())
+                and _looks_like_dummy_number(m.group(0))):
             continue
         yield ("phone", m.group(0), "")
     # 口座番号（ラベル付き7桁。ラベルと数字が離れていても拾う）
     for label_m in _BANK_LABEL_RE.finditer(text_norm):
         window = text_norm[label_m.end():label_m.end() + _BANK_WINDOW]
-        digits_m = _BANK_DIGITS_RE.search(window)
-        if digits_m:
-            # 窓内の数字の直前に受付番号などの別件ラベルがあれば除外する。
-            # （例：「口座のご案内です。受付番号は1234567です」の 1234567）
-            if _NEGATIVE_NUMBER_LABEL_RE.search(window[:digits_m.start()]):
+        # 窓内の7桁を順に見て、否定ラベルの付いていないものを拾う。
+        # 否定ラベル付きの7桁は飛ばして次を探す（連鎖見逃しの防止）。
+        # 判定の区間は「直前の7桁からの間」とし、7桁が1つだけの場合は
+        # 従来どおり窓全体を見るのと同じになる。
+        # （例：「口座のご案内です。受付番号は1234567です」の 1234567 は
+        # 除外しつつ、同じ窓の後ろの本物の口座番号は拾う。）
+        prev_end = 0
+        for digits_m in _BANK_DIGITS_RE.finditer(window):
+            if _NEGATIVE_NUMBER_LABEL_RE.search(window[prev_end:digits_m.start()]):
+                prev_end = digits_m.end()
                 continue
             yield ("bank_account", digits_m.group(1),
                    "「口座番号」などの表示の近くにある7桁")
+            break
     # マイナンバー（12桁：ラベル付き、または検査用数字が一致するもの）
     has_label = bool(_MY_NUMBER_LABEL_RE.search(text_norm))
     for m in _MY_NUMBER_RE.finditer(text_norm):
