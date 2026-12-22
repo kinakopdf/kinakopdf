@@ -113,10 +113,15 @@ jobs:
             $win = Get-Process | Where-Object { $_.MainWindowTitle -like "*Secure Local PDF Editor*" } | Select-Object -First 1
             if ($win) { $hwnd = $win.MainWindowHandle }
           }
+          # 60秒待ってもウィンドウが出なければ、起動の失敗として止める
+          if ($hwnd -eq 0) { throw "App window not found within 60 seconds" }
           [Win32]::ShowWindow($hwnd, 3)
           Start-Sleep -Seconds 5
           Save-Screenshot "$pwd\screenshot-1.png"
           Start-Sleep -Seconds 45
+          # 45秒後にウィンドウが消えていたら、起動直後に落ちた失敗として止める
+          $win2 = Get-Process | Where-Object { $_.MainWindowTitle -like "*Secure Local PDF Editor*" } | Select-Object -First 1
+          if (-not $win2) { throw "App window disappeared (app may have crashed)" }
           Save-Screenshot "$pwd\screenshot-2.png"
           if ($win) { Stop-Process -Id $win.Id -Force -ErrorAction SilentlyContinue }
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
