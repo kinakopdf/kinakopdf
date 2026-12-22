@@ -12,6 +12,7 @@
 """
 import math
 from collections import deque
+from typing import Optional
 
 import fitz
 from PyQt6.QtCore import QBuffer, QIODevice, QPointF, Qt
@@ -24,25 +25,62 @@ from PyQt6.QtGui import (
     QTransform,
 )
 
+from core.geometry import MAX_RENDER_PIXELS
+
 A4_PORTRAIT_PT = (595.28, 841.89)
 DEFAULT_PAGE_MARGIN_PT = 36.0
 DETECT_MAX_DIM = 480
+
+# 写真1枚あたりの上限。既存の汎用上限 MAX_RENDER_PIXELS と同じ
+# 2400万画素（RGB32 で約96MB）。これを超える画像は読み込まない。
+# 以前はサイズ確認なしで読み込んでおり、Qt 既定の 256MB 上限だけが
+# 暗黙の防波堤になっていた（監査 U1a A-3：7000×7000 の PNG は
+# 展開 196MB で読み込めてしまう）。
+MAX_PHOTO_PIXELS = MAX_RENDER_PIXELS
+# ダイアログで保持する写真の合計上限（画素数）と枚数上限。1枚あたりの
+# 上限だけでは複数枚で蓄積するため、合計も枚数も抑える（監査 U1a A-3）。
+# 合計は 1億画素、枚数は 50枚まで。
+MAX_PHOTO_TOTAL_PIXELS = 100_000_000
+MAX_PHOTO_ITEMS = 50
 
 
 # ============================================================
 # 画像の読み込み・変換
 # ============================================================
 
-def load_photo_image(path) -> QImage:
+def load_photo_image(path, max_pixels: Optional[int] = None) -> QImage:
     """写真ファイルを QImage で読み込む。EXIF の向きも反映する。
 
-    読めない場合は ValueError。
+    読めない場合や、画像が大きすぎる場合は ValueError。
+    読み込む前に QImageReader.size() で画素数を確認し、
+    上限（既定で MAX_PHOTO_PIXELS 相当の 2400万画素）を
+    超える画像は読み込まずに断る。サイズが取れない形式では
+    読み込んでから画素数を確認する。max_pixels を省略した場合は
+    呼び出し時にモジュール定数を読む（テストで定数を差し替えても
+    効くようにするため、既定値は定義時ではなく呼び出し時に決める）。
     """
+    if max_pixels is None:
+        max_pixels = MAX_PHOTO_PIXELS
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid() and size.width() > 0 and size.height() > 0:
+        pixels = size.width() * size.height()
+        if max_pixels > 0 and pixels > max_pixels:
+            raise ValueError(
+                f"画像が大きすぎます: {path} "
+                f"（{size.width()}×{size.height()}＝{pixels:,}画素、"
+                f"上限 {max_pixels:,}画素）")
     image = reader.read()
     if image.isNull():
         raise ValueError(f"画像を読み込めませんでした: {path}")
+    if max_pixels > 0:
+        pixels = image.width() * image.height()
+        if pixels > max_pixels:
+            raise ValueError(
+                f"画像が大きすぎます: {path} "
+                f"（{image.width()}×{image.height()}＝{pixels:,}画素、"
+                f"上限 {max_pixels:,}画素）")
     return image
 
 
@@ -88,18 +126,20 @@ def _dist(a, b) -> float:
     return math.hypot(a[0] - b[0], a[1] - b[1])
 
 
-def warp_perspective(image: QImage, quad) -> QImage:
-    """四隅で指定した領域を透視変換で長方形に切り抜く。
+def validate_perspective_quad(quad):
+    """台形補正の四隅が透視変換に使える形か検証する（不正なら ValueError）。
 
-    quad は [(x, y), ...] の4点で、左上・右上・右下・左下の順（画像座標）。
-    出力サイズは、上下辺の平均ではなく長い方の辺に合わせる。
-    四隅が不正（自己交差など）な場合は ValueError。
+    warp_perspective() と同じ検証で、ダイアログが閉じる前に
+    呼ぶことで、調整中の四隅を失わずに警告だけ出せる。
     """
-    if image is None or image.isNull():
-        raise ValueError("画像がありません。")
     if not quad or len(quad) != 4:
         raise ValueError("四隅が指定されていません。")
     tl, tr, br, bl = [(float(x), float(y)) for (x, y) in quad]
+    # 向かい合う辺同士が交わる四隅（蝶ネクタイ型）は、透視変換が
+    # 成功しても意味のない結果になるため、ここで弾く
+    if (_segments_cross(tl, tr, bl, br)
+            or _segments_cross(tr, br, tl, bl)):
+        raise ValueError("四隅が交差しています。書類の角に合わせ直してください。")
     out_w = max(1, int(round(max(_dist(tl, tr), _dist(bl, br)))))
     out_h = max(1, int(round(max(_dist(tl, bl), _dist(tr, br)))))
     src = QPolygonF([
@@ -110,6 +150,27 @@ def warp_perspective(image: QImage, quad) -> QImage:
     transform = QTransform()
     if not QTransform.quadToQuad(src, dst, transform):
         raise ValueError("四隅の形が不正なため、補正できませんでした。")
+    return tl, tr, br, bl, out_w, out_h
+
+
+def warp_perspective(image: QImage, quad) -> QImage:
+    """四隅で指定した領域を透視変換で長方形に切り抜く。
+
+    quad は [(x, y), ...] の4点で、左上・右上・右下・左下の順（画像座標）。
+    出力サイズは、上下辺の平均ではなく長い方の辺に合わせる。
+    四隅が不正（自己交差など）な場合は ValueError。
+    """
+    if image is None or image.isNull():
+        raise ValueError("画像がありません。")
+    tl, tr, br, bl, out_w, out_h = validate_perspective_quad(quad)
+    src = QPolygonF([
+        QPointF(*tl), QPointF(*tr), QPointF(*br), QPointF(*bl)])
+    dst = QPolygonF([
+        QPointF(0, 0), QPointF(out_w, 0),
+        QPointF(out_w, out_h), QPointF(0, out_h)])
+    transform = QTransform()
+    # 検証済みなのでここは必ず成功する
+    QTransform.quadToQuad(src, dst, transform)
     out = QImage(out_w, out_h, QImage.Format.Format_RGB32)
     out.fill(QColor(255, 255, 255))
     painter = QPainter(out)
@@ -375,18 +436,202 @@ PAGE_RENDER_DPI = 200.0
 PAGE_RENDER_MAX_DIM = 3600
 
 
+def _one_pixel_dpi(width_pt: float, height_pt: float) -> float:
+    """両辺が 1px 以下になる dpi を返す（積は 1 以下）。
+
+    72.0 / max(width_pt, height_pt) とすれば、各辺の画素数は
+    ceil(辺 × dpi / 72) <= 1 になる。max_pixels が 1 以上なら
+    積も上限以下になる。A-1（core/deskew.py の最終フォール
+    バック）と同じ考え方で、こちらは dpi 単位のため 72.0 を
+    掛けている。浮動小数点の丸めで 1px をわずかに超えないよう
+    (1.0 - 1e-9) だけ絞る。辺が極小で割り算がオーバーフロー
+    する場合や、不正な寸法の場合は 1.0 を返す（その場合も
+    各辺は 0px か 1px にしかならない）。画素数は _ceil_pixels
+    で計算するため、float64 のアンダーフローで切り上げが 0 に
+    なる辺は 1 に補正され、正の寸法では両辺とも 1px になる。
+    この関数の戻り値（dpi）自体は変えていない（監査 R2e）。
+    """
+    longest = max(width_pt, height_pt)
+    if math.isfinite(longest) and longest > 0:
+        dpi = 72.0 / longest * (1.0 - 1e-9)
+        if math.isfinite(dpi) and dpi > 0:
+            return dpi
+    return 1.0
+
+
+def _ceil_pixels(pt: float, dpi: float) -> int:
+    """pt を dpi で描画したときの切り上げ後の画素数を返す。
+
+    pt > 0 かつ dpi > 0 なら 1 以上を返す。正確な算術では正の値の
+    切り上げは必ず 1 以上になるが、float64 では pt*dpi/72 が
+    アンダーフローして 0.0 になり math.ceil(0.0) == 0 になる場合が
+    ある（監査 R2e【中】：1e-165pt × 7.2e-164dpi / 72）。その場合
+    は真の値が正であることが分かっているため 1 に補正する。
+    pt <= 0 または dpi <= 0 の場合は補正せず math.ceil の結果を
+    そのまま返す。なおこの補正は「この関数が計算する画素数」に
+    ついての保証で、fitz が実際に描画する pixmap の寸法までは
+    制御できない。
+    """
+    px = pt * dpi / 72.0
+    if px == 0.0 and pt > 0 and dpi > 0:
+        return 1
+    return math.ceil(px)
+
+
+def _dpi_within_pixel_limit(width_pt: float, height_pt: float,
+                            max_pixels: int) -> float:
+    """切り上げ後の画素数の積が max_pixels 以下になる dpi を返す。
+
+    縦横比を保ちつつ幅の目標画素数を先に決める。ただし極端な
+    横長では target_w が上限を超え target_h が 1 に張り付くため、
+    目標画素数の積だけでは上限を保証できない（監査 R2 A-2：
+    1e8×0.1pt で約1.55億画素＝上限の6.45倍）。そのため決めた
+    dpi を切り上げ後の整数画素数で確認し、超える場合は下げ直す。
+    4回の下げ直しで収まらなければ、ceil(x) <= x+1 を使って
+    (w*dpi/72+1)(h*dpi/72+1) <= max_pixels を満たす dpi を
+    二次方程式の正の解として直接計算し、最後にもう一度確認する。
+
+    保証：width_pt・height_pt が正の有限値で max_pixels が 1
+    以上なら、戻り値の dpi で切り上げた画素数の積は必ず
+    max_pixels 以下になり、両辺とも 1px 以上になる。画素数は
+    _ceil_pixels で計算する。float64 のアンダーフローで切り上げ
+    が 0 になる辺は 1 に補正するため（監査 R2e【中】：約1e330倍
+    の縦横比で 0 画素になっていた）、この保証は構成上つねに真に
+    なる。ただしこの保証は「この関数が計算する画素数」について
+    のもので、fitz が実際に描画する pixmap の寸法までは制御
+    できない。なお縦横比が約 5e330 を超えると、float64 では短辺
+    を 0 にせず長辺を上限内に収める dpi 自体が存在しなくなる
+    （理論的境界。その領域では補正後の計算値は 1px になるが、
+    実際の描画寸法は保証できない）。
+    直接計算で収まらなかった場合や、直接計算が 0・nan になった
+    場合は、最終フォールバックとして両辺が 1px 以下になる dpi
+    （_one_pixel_dpi）を返すため、上限超過や 0 画素にはならない
+    （監査 R2d A-2：約1e21倍の縦横比で上限を 6,172 画素超過、
+    約1e30倍の縦横比で判別式の桁落ちにより dpi=0.0・0画素）。
+    寸法が 0・負・inf・nan の場合や、途中の計算がオーバーフロー
+    する場合（例：height_pt=1e-300pt で MAX*width/height が inf
+    になり math.floor(inf) が OverflowError）は、例外を上げず
+    安全なフォールバック値を返す。
+    """
+    # 入口ガード：不正な寸法では例外を上げず安全な値を返す。
+    # max_pixels が 1 未満の場合も、積がそれ以下になる dpi は
+    # 存在しない（両辺とも 1px 以上になる）ため、達成できる
+    # 最小の 1px 以下のフォールバックを返す。
+    if (not math.isfinite(width_pt) or not math.isfinite(height_pt)
+            or width_pt <= 0 or height_pt <= 0 or max_pixels < 1):
+        return _one_pixel_dpi(width_pt, height_pt)
+    try:
+        target_w = max(math.floor(math.sqrt(max_pixels * width_pt / height_pt)), 1)
+        target_h = max(max_pixels // target_w, 1)
+        dpi = min(target_w * 72.0 / width_pt, target_h * 72.0 / height_pt)
+        dpi *= (1.0 - 1e-9)
+        # 切り上げ後の整数画素数で確認し、超える場合は下げ直す。
+        # 画素数は _ceil_pixels で計算する（アンダーフローで 0 に
+        # なる辺を 1 に補正する。監査 R2e【中】）。
+        for _ in range(4):
+            pw = _ceil_pixels(width_pt, dpi)
+            ph = _ceil_pixels(height_pt, dpi)
+            if 0 < pw * ph <= max_pixels:
+                return dpi
+            dpi *= math.sqrt(max_pixels / (pw * ph))
+        # 極端な縦横比では切り上げの分だけ収束が遅れ、4回では上限内に
+        # 収まらないことがある。その場合は整数寸法から直接 dpi を
+        # 計算し直し、上限以下になることを保証する。
+        a = width_pt / 72.0
+        b = height_pt / 72.0
+        disc = (a - b) ** 2 + 4.0 * a * b * max_pixels
+        dpi = (-(a + b) + math.sqrt(disc)) / (2.0 * a * b)
+        dpi *= (1.0 - 1e-9)
+        if not math.isfinite(dpi) or dpi <= 0:
+            # 判別式の桁落ちなどで直接計算が 0 や nan になった場合
+            # （監査 R2d A-2：約1e30倍の縦横比で dpi=0.0 になり
+            # 0 画素の画像になっていた）。解像度を捨ててでも
+            # 上限と 1px 以上を守る dpi に落とす。
+            return _one_pixel_dpi(width_pt, height_pt)
+        # 浮動小数点誤差の保険：確認して超えていればさらに下げる。
+        for _ in range(4):
+            pw = _ceil_pixels(width_pt, dpi)
+            ph = _ceil_pixels(height_pt, dpi)
+            if pw * ph <= max_pixels:
+                break
+            dpi *= math.sqrt(max_pixels / (pw * ph))
+        else:
+            # 4回下げ直しても収まらなかった場合は、最終フォール
+            # バックに落とす（監査 R2d A-2：約1e21倍の縦横比で
+            # 上限を超過していた）。
+            return _one_pixel_dpi(width_pt, height_pt)
+        # 最終確認：上限超過のまま、または 0 画素のままなら
+        # 最終フォールバックに落とす。
+        pw = _ceil_pixels(width_pt, dpi)
+        ph = _ceil_pixels(height_pt, dpi)
+        if pw <= 0 or ph <= 0 or pw * ph > max_pixels:
+            return _one_pixel_dpi(width_pt, height_pt)
+        return dpi
+    except (OverflowError, ValueError, ZeroDivisionError):
+        # 極端な寸法で途中の計算がオーバーフローした場合など
+        # （例：height_pt=1e-300pt で MAX*width/height が inf になり
+        # math.floor(inf) が OverflowError）。例外を上げず、
+        # 上限を守る dpi に落とす。
+        return _one_pixel_dpi(width_pt, height_pt)
+
+
 def page_render_dpi(width_pt: float, height_pt: float,
                     target_dpi: float = PAGE_RENDER_DPI,
-                    max_dim: int = PAGE_RENDER_MAX_DIM) -> float:
+                    max_dim: int = PAGE_RENDER_MAX_DIM,
+                    max_pixels: int = MAX_RENDER_PIXELS) -> float:
     """ページサイズ（pt）に対して使うレンダリング DPI を返す。
 
-    target_dpi を基準に、長辺が max_dim ピクセルを超えないよう下げる。
+    target_dpi を基準に、長辺が max_dim ピクセルを超えないよう
+    下げる。さらに総画素数が max_pixels（既存の汎用上限
+    MAX_RENDER_PIXELS）を超えないよう下げる。以前は 36dpi の
+    下限があり、長辺 7200pt 超のページで長辺上限が無効化されて
+    いた（監査 U1a A-2：14400×14400pt で 7200×7200＝5180万画素）。
+    下限は設けない（上限を満たす dpi が 36 未満になる場合は
+    上限を優先する）。長辺上限が効くため、描画サイズは
+    max_dim×max_dim 以下に収まる。
     """
-    longest_pt = max(float(width_pt), float(height_pt))
+    width_pt = float(width_pt)
+    height_pt = float(height_pt)
+    longest_pt = max(width_pt, height_pt)
     if longest_pt <= 0:
         return float(target_dpi)
     dpi = min(float(target_dpi), max_dim * 72.0 / longest_pt)
-    return max(36.0, dpi)
+    if max_pixels > 0 and width_pt > 0 and height_pt > 0:
+        # sqrt(max/(w*h)) を sqrt(max)/sqrt(w)/sqrt(h) と書く。
+        # w*h を先に作ると 1e-200pt 級の両辺でアンダーフローして
+        # 0.0 になり ZeroDivisionError になるため（監査 R2e の
+        # ランダム掃引で判明）。数学的には同じ値。
+        dpi_by_pixels = (72.0 * math.sqrt(max_pixels)
+                         / math.sqrt(width_pt) / math.sqrt(height_pt))
+        dpi = min(dpi, dpi_by_pixels)
+        # dpi から整数画素への丸めで上限をわずかに超えることがある
+        # ため（4000×4000pt で実測 4899×4899＝24,000,201画素）、
+        # 切り上げ寸法で確認し、超える場合は下げ直す。4回で
+        # 収まらなければ直接計算で上限を保証する。画素数は
+        # _ceil_pixels で計算する（アンダーフローで 0 になる辺を
+        # 1 に補正する。監査 R2e【中】）。
+        for _ in range(4):
+            pw = _ceil_pixels(width_pt, dpi)
+            ph = _ceil_pixels(height_pt, dpi)
+            if pw * ph <= max_pixels:
+                break
+            dpi *= math.sqrt(max_pixels / (pw * ph))
+        else:
+            dpi = _dpi_within_pixel_limit(width_pt, height_pt, max_pixels)
+    # 1e-6 の下限は、切り上げ後の画素数が上限以下になる場合に
+    # だけ適用する。無条件に上げると、幅が 1.728e15pt 超のページ
+    # では 1e-6dpi でも上限を超える（監査 R2d A-2：幅 1e16pt で
+    # 約1.39億画素）。Quick の反例の値（幅 9.79e14pt・1e15pt）
+    # では下限を適用しても上限以下に収まることを数値で確認済み。
+    # 通常のページ（A4 200.0dpi、4000×4000pt 64.8dpi、
+    # 14400pt正方形 18.0dpi）は下限に届かないため挙動は変わらない。
+    if (dpi < 1e-6 and math.isfinite(width_pt)
+            and math.isfinite(height_pt)):
+        pw = _ceil_pixels(width_pt, 1e-6)
+        ph = _ceil_pixels(height_pt, 1e-6)
+        if 0 < pw * ph <= max_pixels:
+            return 1e-6
+    return dpi
 
 
 def _segments_cross(a, b, c, d) -> bool:
@@ -411,13 +656,8 @@ def build_corrected_image_page_doc(image: QImage, quad, dpi: float,
     補正後のページは画像だけになり、文字データは残らない。
     戻り値の fitz.Document は呼び出し側が所有する。
     """
-    if quad and len(quad) == 4:
-        # 向かい合う辺同士が交わる四隅（蝶ネクタイ型）は、透視変換が
-        # 成功しても意味のない結果になるため、ここで弾く
-        pts = [(float(x), float(y)) for (x, y) in quad]
-        if (_segments_cross(pts[0], pts[1], pts[3], pts[2])
-                or _segments_cross(pts[1], pts[2], pts[0], pts[3])):
-            raise ValueError("四隅が交差しています。書類の角に合わせ直してください。")
+    # 四隅の自己交差（蝶ネクタイ型）チェックは warp_perspective 側で
+    # 行うため、ここでは個別に行わない（写真PDF化・レシート分割と共通）
     warped = warp_perspective(image, quad)
     data = qimage_to_jpeg_bytes(warped, quality=jpeg_quality)
     width_pt = warped.width() * 72.0 / float(dpi)

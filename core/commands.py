@@ -783,6 +783,9 @@ class MergeTwoPagesCommand(BaseCommand):
         super().__init__()
         if first_idx == second_idx:
             raise ValueError("結合する2ページに同じページが指定されています")
+        for idx in (first_idx, second_idx):
+            if not (0 <= idx < len(doc)):
+                raise ValueError(f"ページ番号が範囲外です: {idx}")
         self.first_idx, self.second_idx = sorted((first_idx, second_idx))
         self.keep_originals = bool(keep_originals)
         self.prev_page_idx = prev_page_idx
@@ -930,6 +933,8 @@ class PerspectiveCorrectPageCommand(BaseCommand):
                  page_annotations, prev_page_idx, take_ownership=False):
         super().__init__()
         self.page_idx = int(page_idx)
+        if not (0 <= int(page_idx) < len(doc)):
+            raise ValueError(f"ページ番号が範囲外です: {page_idx}")
         self.prev_page_idx = prev_page_idx
         self.backup_doc = fitz.open()
         self.saved_annots = []
@@ -1020,6 +1025,9 @@ class DeskewPagesCommand(BaseCommand):
                  page_annotations, prev_page_idx, take_ownership=False):
         super().__init__()
         self.page_indices = [int(i) for i in page_indices]
+        for idx in page_indices:
+            if not (0 <= int(idx) < len(doc)):
+                raise ValueError(f"ページ番号が範囲外です: {idx}")
         self.prev_page_idx = prev_page_idx
         self.backup_doc = fitz.open()
         self.saved_annots = {}

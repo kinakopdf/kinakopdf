@@ -60,6 +60,20 @@ class TestPageRenderDpi(unittest.TestCase):
         self.assertAlmostEqual(4000.0 * dpi / 72.0, PAGE_RENDER_MAX_DIM,
                                places=3)
 
+    def test_very_huge_page_keeps_cap(self):
+        # 監査 A-2 の再現：14400×14400pt で 36dpi 下限が上限を
+        # 無効化し 7200×7200px になっていた。修正後は長辺が
+        # PAGE_RENDER_MAX_DIM を超えない。
+        from core.photo_to_pdf import PAGE_RENDER_MAX_DIM, page_render_dpi
+
+        dpi = page_render_dpi(14400.0, 14400.0)
+        self.assertLess(dpi, 36.0)
+        self.assertAlmostEqual(14400.0 * dpi / 72.0, PAGE_RENDER_MAX_DIM,
+                               places=3)
+        # さらに大きなページでも上限が守られること
+        dpi2 = page_render_dpi(100000.0, 50000.0)
+        self.assertLessEqual(100000.0 * dpi2 / 72.0, PAGE_RENDER_MAX_DIM)
+
 
 class TestBuildCorrectedImagePageDoc(unittest.TestCase):
     def tearDown(self):
@@ -117,6 +131,33 @@ class TestBuildCorrectedImagePageDoc(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_corrected_image_page_doc(
                 img, [(0, 0), (100, 100), (100, 0), (0, 100)], 144.0)
+
+    def test_warp_perspective_rejects_bowtie_directly(self):
+        # 交差チェックは warp_perspective 本体に寄せたため、写真PDF化や
+        # レシート分割など warp を直接呼ぶ経路でも同じく弾かれる
+        from core.photo_to_pdf import warp_perspective
+
+        img, _ = _make_trapezoid_qimage()
+        with self.assertRaises(ValueError):
+            warp_perspective(img, [(0, 0), (100, 100), (100, 0), (0, 100)])
+
+
+class TestPerspectiveCommandRangeCheck(unittest.TestCase):
+    def test_out_of_range_page_idx_raises(self):
+        from core.commands import PerspectiveCorrectPageCommand
+
+        doc = fitz.open()
+        doc.new_page()
+        corrected = fitz.open()
+        corrected.new_page()
+        try:
+            with self.assertRaises(ValueError):
+                PerspectiveCorrectPageCommand(doc, 1, corrected, {}, 0)
+            with self.assertRaises(ValueError):
+                PerspectiveCorrectPageCommand(doc, -1, corrected, {}, 0)
+        finally:
+            doc.close()
+            corrected.close()
 
 
 class _WindowTestBase(unittest.TestCase):
@@ -357,6 +398,41 @@ class TestPerspectiveDialogSmoke(_WindowTestBase):
                 self.assertTrue(corrected[0].get_images())
             finally:
                 corrected.close()
+        finally:
+            dialog.close()
+            dialog.dispose()
+
+    def test_accept_with_bowtie_quad_warns_and_stays_open(self):
+        """四隅が交差（蝶ネクタイ型）のまま「補正する」を押すと警告が出て
+        ダイアログが閉じないこと（調整が失われないこと）。"""
+        from PyQt6.QtWidgets import QDialog, QMessageBox
+
+        from ui.perspective_dialog import PerspectiveCorrectionDialog
+
+        src = self._write_pdf("plain.pdf", ["ONLY_TEXT"])
+        self._open(src)
+        viewer = self.window.viewer
+
+        dialog = PerspectiveCorrectionDialog(
+            self.window, viewer.current_pdf, 0, viewer.page_annotations)
+        try:
+            dialog.show()
+            self._app.processEvents()
+            # 四隅を蝶ネクタイ型（対角が交差）に差し替える
+            w, h = dialog._image.width(), dialog._image.height()
+            bowtie = [(0.0, 0.0), (float(w), float(h)),
+                      (float(w), 0.0), (0.0, float(h))]
+            dialog.preview.set_image(dialog._image, bowtie)
+            self._app.processEvents()
+
+            with mock.patch.object(
+                    QMessageBox, "warning", return_value=QMessageBox.StandardButton.Ok
+            ) as warn:
+                dialog.accept()
+            warn.assert_called_once()
+            self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            # 四隅はそのまま残り、再調整できる
+            self.assertEqual(dialog.quad, bowtie)
         finally:
             dialog.close()
             dialog.dispose()

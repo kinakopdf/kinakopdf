@@ -5,6 +5,7 @@
 透視変換で切り抜き・傾き補正し、1枚＝1ページの A4 PDF を作る。
 処理本体は core/photo_to_pdf.py。
 """
+import os
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, Qt, pyqtSignal
@@ -23,6 +24,9 @@ from PyQt6.QtWidgets import (
 )
 
 from core.photo_to_pdf import (
+    MAX_PHOTO_ITEMS,
+    MAX_PHOTO_PIXELS,
+    MAX_PHOTO_TOTAL_PIXELS,
     detect_document_quad,
     load_photo_image,
     photos_to_pdf_bytes,
@@ -160,14 +164,20 @@ class _PhotoItem:
 
 
 class PhotoToPdfDialog(QDialog):
-    """写真をPDF化するダイアログ。"""
+    """写真をPDF化するダイアログ。
 
-    def __init__(self, parent=None):
+    open_document_path には、現在開いている文書のパスを渡す。
+    保存先がそのパスと同じ場合は警告して保存を止める（監査 A-6）。
+    """
+
+    def __init__(self, parent=None, open_document_path=None):
         super().__init__(parent)
         self.setWindowTitle("写真をPDF化")
         self.resize(880, 600)
         self._items = []
         self._current = -1
+        self._open_document_path = (
+            str(open_document_path) if open_document_path else None)
 
         main = QHBoxLayout(self)
 
@@ -234,12 +244,30 @@ class PhotoToPdfDialog(QDialog):
             self, "写真を選ぶ", "", _IMAGE_FILTER)
         errors = []
         first_new = len(self._items)
+        # 蓄積ガード（監査 A-3）：1枚ずつは上限内でも、複数枚を
+        # すべて保持するとメモリが膨らむため、枚数と合計ピクセル数を
+        # 制限する。上限を超える分は追加せず、理由を伝える。
+        total_pixels = sum(
+            item.image.width() * item.image.height()
+            for item in self._items)
         for path in paths:
+            if len(self._items) >= MAX_PHOTO_ITEMS:
+                errors.append(
+                    f"{Path(path).name}: 写真は最大 {MAX_PHOTO_ITEMS} 枚までです。")
+                continue
             try:
                 image = load_photo_image(path)
             except Exception as e:
                 errors.append(f"{Path(path).name}: {e}")
                 continue
+            pixels = image.width() * image.height()
+            if total_pixels + pixels > MAX_PHOTO_TOTAL_PIXELS:
+                errors.append(
+                    f"{Path(path).name}: 合計が上限（{MAX_PHOTO_TOTAL_PIXELS:,}ピクセル）"
+                    "を超えるため追加できませんでした。枚数を減らすか、"
+                    "小さい画像にしてください。")
+                continue
+            total_pixels += pixels
             quad = detect_document_quad(image)
             detected = quad is not None
             if quad is None:
@@ -345,6 +373,18 @@ class PhotoToPdfDialog(QDialog):
             item.quad = rotate_quad_90(item.quad, old_w, old_h, clockwise)
         self.preview.set_image(item.image, item.quad)
 
+    def _is_open_document(self, filepath) -> bool:
+        """filepath が現在開いている文書のパスと同じか。"""
+        if not self._open_document_path:
+            return False
+        try:
+            return os.path.normcase(str(Path(filepath).resolve())) == (
+                os.path.normcase(str(Path(self._open_document_path).resolve())))
+        except Exception:
+            return os.path.normcase(os.path.abspath(str(filepath))) == (
+                os.path.normcase(
+                    os.path.abspath(self._open_document_path)))
+
     # --------------------------------------------------
     # PDF化
     # --------------------------------------------------
@@ -373,6 +413,18 @@ class PhotoToPdfDialog(QDialog):
             return
         if not filepath.lower().endswith(".pdf"):
             filepath += ".pdf"
+        # 保存先が今開いている文書と同じパスなら止める（監査 A-6）。
+        # 以前はチェックがなく、開いている文書を別PDFで黙って
+        # 置き換えられてしまっていた。表記の違い（相対／絶対パス、
+        # 大文字・小文字）は resolve＋normcase で吸収する。
+        if self._open_document_path and self._is_open_document(filepath):
+            QMessageBox.warning(
+                self, "保存できません",
+                "保存先が今開いているPDFと同じファイルです。\n"
+                "開いている文書を上書きしてしまうため、"
+                "別の名前で保存してください。\n"
+                f"{filepath}")
+            return
         try:
             Path(filepath).write_bytes(data)
         except Exception as e:

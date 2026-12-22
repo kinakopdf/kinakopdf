@@ -31,11 +31,28 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from core.receipt_split import analyze_document, build_receipt_pdf_bytes
+from core.receipt_split import (
+    analyze_document,
+    build_receipt_pdf_bytes,
+    render_full_page_image,
+)
 
 PREVIEW_WIDTH = 660
 ORANGE = QColor(230, 81, 0)
 SELECTED_COLOR = QColor(21, 101, 192)
+
+
+def _receipt_output_name(stem: str, seq: int) -> str:
+    """レシート1件分の出力ファイル名。
+
+    呼び出し元（main_window）は stem に開いている文書のファイル名
+    から拡張子を除いたものを渡す。出力名は stem の後ろに
+    「_レシートNNN」を付けたものになるため、開いている文書自身の
+    ファイル名（stem + ".pdf"）と一致することはない（監査 R2 A-6
+    の裏取り）。保存前の同名チェックと保存時のファイル名は、
+    この関数で一本化してある（書式のずれで別名にならないように）。
+    """
+    return f"{stem}_レシート{seq:03d}.pdf"
 
 
 class QuadEditorWidget(QWidget):
@@ -50,8 +67,17 @@ class QuadEditorWidget(QWidget):
 
     def __init__(self, image, quads, parent=None):
         super().__init__(parent)
-        self._image = image
-        self._pixmap = QPixmap.fromImage(image)
+        # 表示に必要な大きさの pixmap だけを持つ（元画像は保持しない）。
+        # 100ページ分のフル解像度画像を抱えたままにしないため
+        # （監査 U1a A-4）。座標計算に使う画像寸法は数値で保持する。
+        self._img_w = image.width()
+        self._img_h = image.height()
+        scale = PREVIEW_WIDTH / max(1, self._img_w)
+        self._scale = scale
+        self._pixmap = QPixmap.fromImage(image).scaled(
+            PREVIEW_WIDTH, max(10, int(self._img_h * scale)),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
         self._orig_quads = [
             [(float(x), float(y)) for (x, y) in q] for q in quads]
         self.quads = [
@@ -62,10 +88,8 @@ class QuadEditorWidget(QWidget):
         self._drag = None  # ("move", idx, last_pt) / ("corner", idx, corner)
         self._add_start = None
         self._add_current = None
-        scale = PREVIEW_WIDTH / max(1, image.width())
-        self._scale = scale
         self.setFixedSize(
-            PREVIEW_WIDTH, max(10, int(image.height() * scale)))
+            PREVIEW_WIDTH, max(10, int(self._img_h * scale)))
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -146,8 +170,8 @@ class QuadEditorWidget(QWidget):
         kind, idx = self._drag[0], self._drag[1]
         if kind == "corner":
             ci = self._drag[2]
-            x = min(max(img_pt.x(), 0.0), float(self._image.width()))
-            y = min(max(img_pt.y(), 0.0), float(self._image.height()))
+            x = min(max(img_pt.x(), 0.0), float(self._img_w))
+            y = min(max(img_pt.y(), 0.0), float(self._img_h))
             self.quads[idx][ci] = (x, y)
         elif kind == "move":
             last = self._drag[2]
@@ -238,7 +262,7 @@ class ReceiptSplitDialog(QDialog):
 
     def __init__(self, parent, doc, source_stem=""):
         super().__init__(parent)
-        self.setWindowTitle("レシート分割（多機能版）")
+        self.setWindowTitle("レシート分割")
         self.resize(780, 860)
         self._doc = doc
         self._stem = source_stem or "スキャン"
@@ -315,6 +339,10 @@ class ReceiptSplitDialog(QDialog):
             editor = QuadEditorWidget(page_info["image"], page_info["quads"])
             editor.changed.connect(self._refresh_counts)
             page_info["editor"] = editor
+            # プレビュー画像は編集部品が pixmap 化したので、ここで
+            # 手放す（ダイアログが開いている間、全ページ分の画像を
+            # 保持し続けないため。監査 U1a A-4）。
+            page_info["image"] = None
             add_btn.toggled.connect(editor.set_add_mode)
             del_btn.clicked.connect(editor.delete_selected)
             reset_btn.clicked.connect(editor.reset_quads)
@@ -352,6 +380,32 @@ class ReceiptSplitDialog(QDialog):
             self, "レシートPDFの保存先フォルダ")
         if not folder:
             return
+        # 保存前に、同名ファイルが既にある場合は上書きを確認する
+        # （枠を調整して再実行したときに、別件のレシートPDFを
+        # 黙って上書きしてしまわないため）
+        names = []
+        seq = 0
+        for page_info in self._pages:
+            editor = page_info.get("editor")
+            quads = editor.quads if editor is not None \
+                else page_info["quads"]
+            for _quad in quads:
+                seq += 1
+                names.append(_receipt_output_name(self._stem, seq))
+        existing = [n for n in names if (Path(folder) / n).exists()]
+        if existing:
+            answer = QMessageBox.question(
+                self, "上書きの確認",
+                f"保存先に同じ名前のファイルが {len(existing)} 件あります。\n"
+                + "\n".join(existing[:5])
+                + ("\n…" if len(existing) > 5 else "")
+                + "\n\n上書きして保存しますか？",
+                QMessageBox.StandardButton.Yes
+                | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if answer != QMessageBox.StandardButton.Yes:
+                return
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         saved = []
         errors = []
@@ -361,16 +415,36 @@ class ReceiptSplitDialog(QDialog):
                 editor = page_info.get("editor")
                 quads = editor.quads if editor is not None \
                     else page_info["quads"]
-                for quad in quads:
-                    seq += 1
-                    name = f"{self._stem}_レシート{seq:03d}.pdf"
-                    try:
-                        data = build_receipt_pdf_bytes(
-                            page_info["image"], quad, page_info["dpi"])
-                        (Path(folder) / name).write_bytes(data)
-                        saved.append(name)
-                    except Exception as e:
-                        errors.append(f"{name}: {e}")
+                if not quads:
+                    continue
+                # フル解像度画像はこのページの保存時だけ描き直し、
+                # 使い終わったら破棄する（全ページ分を保持しない）。
+                # 四隅はプレビュー座標系なので、倍率で戻してから使う。
+                scale = page_info.get("preview_scale") or 1.0
+                try:
+                    full_image, full_dpi = render_full_page_image(
+                        self._doc, page_info["page_index"])
+                except Exception as e:
+                    for _quad in quads:
+                        seq += 1
+                        errors.append(
+                            f"{self._stem}_レシート{seq:03d}.pdf: {e}")
+                    continue
+                try:
+                    for quad in quads:
+                        seq += 1
+                        name = _receipt_output_name(self._stem, seq)
+                        full_quad = [(x / scale, y / scale)
+                                     for (x, y) in quad]
+                        try:
+                            data = build_receipt_pdf_bytes(
+                                full_image, full_quad, full_dpi)
+                            (Path(folder) / name).write_bytes(data)
+                            saved.append(name)
+                        except Exception as e:
+                            errors.append(f"{name}: {e}")
+                finally:
+                    del full_image
         finally:
             QApplication.restoreOverrideCursor()
         if errors:

@@ -167,6 +167,8 @@ def print_grid_status_text(total_sel: int) -> str:
         )
     return f" 全 {total_sel} ページ一覧 "
 
+APP_TITLE = APP_NAME + "（OCRプラス版）"
+
 
 class MainWindow(QMainWindow):
 
@@ -176,7 +178,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         MainWindow._open_windows.append(self)
 
-        self.setWindowTitle(APP_NAME)
+        self.setWindowTitle(APP_TITLE)
         app_inst = QApplication.instance()
         if app_inst is not None and not app_inst.windowIcon().isNull():
             self.setWindowIcon(app_inst.windowIcon())
@@ -446,10 +448,27 @@ class MainWindow(QMainWindow):
         act_ocr = QAction("🧼 色抜き・OCR", self)
         act_ocr.triggered.connect(self.open_scan_clean_ocr_dialog)
         act_ocr.setShortcut(QKeySequence("Ctrl+Shift+O"))
-        act_ocr.setToolTip("スキャンした明細から黄・赤・青の背景や点々を消し、Windows標準OCRで文字認識します (Ctrl+Shift+O)")
+        act_ocr.setToolTip("スキャンした明細から黄・赤・青の背景や点々を消し、国会図書館のOCR（NDLOCR-Lite）で文字認識します (Ctrl+Shift+O)")
         self.act_ocr = act_ocr
         self._register_movable(
             "ocr", act_ocr, "🧼 色抜き・OCR", "more", top_toolbar, "text_sep"
+        )
+
+        # OCRプラス版の追加機能（紙もの取り込み系）も「🧰 その他」にまとめる
+        act_photo_pdf = QAction("📷 写真をPDF化", self)
+        act_photo_pdf.triggered.connect(self.open_photo_to_pdf_dialog)
+        act_photo_pdf.setToolTip("写真（JPGなど）からPDFを作ります。四隅指定の台形補正もできます")
+        self.act_photo_pdf = act_photo_pdf
+        self._register_movable(
+            "photo_pdf", act_photo_pdf, "📷 写真をPDF化", "more", top_toolbar, "text_sep"
+        )
+
+        act_receipt = QAction("📑 レシート分割", self)
+        act_receipt.triggered.connect(self.open_receipt_split_dialog)
+        act_receipt.setToolTip("複合機でまとめてスキャンしたレシートを、1枚ずつのPDFに切り分けます")
+        self.act_receipt = act_receipt
+        self._register_movable(
+            "receipt_split", act_receipt, "📑 レシート分割", "more", top_toolbar, "text_sep"
         )
 
         self.act_text_data = QAction("📝 文字データ", self)
@@ -1179,11 +1198,11 @@ class MainWindow(QMainWindow):
         self._sync_text_data_action()
         self._sync_undo_redo_actions()
         if not self.viewer.current_pdf:
-            self.setWindowTitle(APP_NAME)
+            self.setWindowTitle(APP_TITLE)
             return
         name = Path(self.viewer.current_file).name if self.viewer.current_file else "(新規結合ドキュメント)"
         mark = " *" if self.viewer.is_modified else ""
-        self.setWindowTitle(f"{APP_NAME} - {name}{mark}")
+        self.setWindowTitle(f"{APP_TITLE} - {name}{mark}")
 
     def update_page_indicator(self):
         doc = self.viewer.current_pdf
@@ -1427,7 +1446,7 @@ class MainWindow(QMainWindow):
         self.page_manager.refresh_thumbnails()
         self._add_recent_file(filepath)
 
-        self.setWindowTitle(f"{APP_NAME} - {Path(filepath).name}")
+        self.setWindowTitle(f"{APP_TITLE} - {Path(filepath).name}")
         self.statusBar().showMessage(f"読み込み完了: {filepath}")
 
     def _encryption_strip_confirmed(self):
@@ -2117,7 +2136,9 @@ class MainWindow(QMainWindow):
 
     def trial_photo_to_pdf_dialog(self):
         # 写真から新規PDFを作る機能なので、PDFが開かれていなくても使える
-        dlg = PhotoToPdfDialog(self)
+        # 開いている文書のパスを渡し、保存先がその文書と同じ場合は
+        # ダイアログ側で警告して止める（監査 A-6）
+        dlg = PhotoToPdfDialog(self, self.viewer.current_file)
         dlg.exec()
 
     # 試作多機能版 P1（feature/trial-multi・会計向け）
@@ -2803,6 +2824,9 @@ class MainWindow(QMainWindow):
                     src_y = 0
                     while src_y < img_h:
                         bh = min(band_h, img_h - src_y)
+                        # 帯ごとに小画像を切り出して描く（全体＋部分矩形指定だと
+                        # 環境によって帯の切り出し位置がずれることがあるため）
+                        band_img = qimg.copy(0, src_y, qimg.width(), bh)
                         painter.drawImage(
                             QRectF(
                                 draw_x,
@@ -2810,8 +2834,7 @@ class MainWindow(QMainWindow):
                                 draw_w,
                                 draw_h * (bh / img_h),
                             ),
-                            qimg,
-                            QRectF(0.0, float(src_y), float(qimg.width()), float(bh)),
+                            band_img,
                         )
                         src_y += bh
 
@@ -3159,7 +3182,7 @@ class MainWindow(QMainWindow):
             self.update_window_title()
             self._add_recent_file(filepath)
 
-            self.setWindowTitle(f"{APP_NAME} - {Path(filepath).name}")
+            self.setWindowTitle(f"{APP_TITLE} - {Path(filepath).name}")
             self.statusBar().showMessage(f"保存完了: {filepath}")
 
             QMessageBox.information(
@@ -3771,8 +3794,56 @@ class MainWindow(QMainWindow):
         self.update_window_title()
         return True
 
+    # ---------------------------------------------------------------
+    # OCRプラス版の追加機能（多機能版から移植：写真PDF化・レシート分割）
+    # ---------------------------------------------------------------
+    def _plus_require_doc(self):
+        doc = self.viewer.current_pdf
+        if not doc or len(doc) == 0:
+            QMessageBox.information(self, "案内", "PDFが開かれていません。先にPDFを開いてください。")
+            return None
+        return doc
+
+    def _plus_export_bytes(self):
+        """編集中の注釈を焼き込んだ現在の文書をバイト列で取り出す（しおりも引き継ぐ）。"""
+        doc = self.viewer.current_pdf
+        data = PDFDocumentManager.extract_pages_as_bytes(
+            doc, list(range(len(doc))), self.viewer.page_annotations)
+        try:
+            toc = doc.get_toc()
+        except Exception:
+            toc = []
+        if toc:
+            toc_doc = fitz.open(stream=data, filetype="pdf")
+            try:
+                toc_doc.set_toc([list(e) for e in toc])
+                data = toc_doc.tobytes(garbage=4, deflate=True)
+            finally:
+                toc_doc.close()
+        return data
+
+    def open_photo_to_pdf_dialog(self):
+        # 写真から新規PDFを作る機能なので、PDFが開かれていなくても使える
+        # 開いている文書のパスを渡し、保存先がその文書と同じ場合は
+        # ダイアログ側で警告して止める（監査 A-6）
+        dlg = PhotoToPdfDialog(self, self.viewer.current_file)
+        dlg.exec()
+
+    def open_receipt_split_dialog(self):
+        doc = self._plus_require_doc()
+        if doc is None:
+            return
+        data = self._plus_export_bytes()
+        work = fitz.open(stream=data, filetype="pdf")
+        try:
+            stem = Path(self.viewer.current_file or "document.pdf").stem
+            dlg = ReceiptSplitDialog(self, work, stem)
+            dlg.exec()
+        finally:
+            work.close()
+
     def open_scan_clean_ocr_dialog(self):
-        """スキャン用紙の色抜き（黄・赤・青・点々消去）＆Windows標準OCRダイアログを開く"""
+        """スキャン用紙の色抜き（黄・赤・青・点々消去）＆NDLOCR-Liteダイアログを開く"""
         if not self.viewer.current_pdf or len(self.viewer.current_pdf) == 0:
             QMessageBox.information(self, "案内", "先にスキャンされたPDFファイルを開いてください。")
             return
@@ -3808,6 +3879,12 @@ class MainWindow(QMainWindow):
         try:
             from core.ocr_cleaner import cleanup_stale_ocr_temp_dirs, terminate_all_active_ocr_processes
             terminate_all_active_ocr_processes()
+            try:
+                # NDLOCR-Lite は同じプロセスで動くため、終了前に止めて少し待つ
+                from core.ocr_engine import request_shutdown_and_wait
+                request_shutdown_and_wait(timeout=10.0)
+            except Exception:
+                pass
             QThreadPool.globalInstance().waitForDone(500)
             cleanup_stale_ocr_temp_dirs(max_age_sec=60.0)
         except Exception:

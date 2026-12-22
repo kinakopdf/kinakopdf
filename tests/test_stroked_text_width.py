@@ -75,6 +75,36 @@ class TestCollectStrokedBlocks(unittest.TestCase):
         self.assertAlmostEqual(blocks[0]["width"], 0.5)
 
 
+def _make_flat_leak_doc():
+    """平坦なストリームで、見出しの直後に線幅指定なしの太罫線があるPDF。
+
+    ドライバ出力風に q ... Q で囲まず、1本のストリームに直書きする。
+    罫線1（4 w）→ 見出し（0.2 w + 2 Tr）→ 罫線2（w 指定なし）→
+    DELETE_ME → KEEP の順。罫線2は、見出しの前で設定された 4 の
+    線幅を引き継いで描かれるのが正しい。
+    """
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
+    page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
+    page.insert_text(fitz.Point(50, 240), "KEEP", fontsize=12)
+    xrefs = page.get_contents()
+    # 見出しだけを q ... Q で囲む。こうすると罫線2の線幅は、見出しの
+    # 0.2 ではなく、その前で設定された 4 が正しい（元PDFの時点で
+    # 罫線2は 4 で描かれている）。
+    original = (
+        b"4 w 40 812 m 550 812 l S\n"
+        b"q 0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET Q\n"
+        b"40 642 m 550 642 l S\n"
+        b"BT /helv 12 Tf 1 0 0 1 50 702 Tm (DELETE_ME) Tj ET\n"
+        b"BT /helv 12 Tf 1 0 0 1 50 602 Tm (KEEP) Tj ET\n"
+    )
+    doc.update_stream(xrefs[0], original)
+    for x in xrefs[1:]:
+        doc.update_stream(x, b"")
+    return doc, page
+
+
 class TestStrokedWidthRepairIntegration(unittest.TestCase):
     def test_delete_preserves_heading_stroke_width(self):
         doc, page = _make_stroked_doc()
@@ -110,6 +140,113 @@ class TestStrokedWidthRepairIntegration(unittest.TestCase):
             text = page.get_text()
             self.assertNotIn("DELETE_ME", text)
             self.assertIn("HEADING", text)
+        finally:
+            doc.close()
+
+    def test_repair_does_not_leak_width_to_following_rule(self):
+        """BT...ET の直後に線幅指定なしで描かれる太罫線の幅が保たれること。
+
+        q ... Q で囲まれていない縁取り文字ブロックの直後で、罫線が
+        w を指定せずに描かれる場合、修復で BT 先頭へ挿入した線幅
+        （0.2）が ET の後まで残って罫線が細く化けてはならない。
+        罫線の幅は、BT の前に設定されていた 4 のまま保たれること。
+
+        組み直し後のストリームは指示書のモデル（0.2 w が落ちた形）で
+        与え、_capture/_repair を直接検証する。
+        """
+        from core.pdf_engine import (
+            _capture_stroked_text_blocks,
+            _repair_stroked_text_widths,
+        )
+
+        doc, page = _make_flat_leak_doc()
+        try:
+            before_blocks = _capture_stroked_text_blocks(page)
+            self.assertEqual(len(before_blocks), 1)
+            self.assertAlmostEqual(before_blocks[0]["width"], 0.2)
+
+            # 組み直し後のストリーム：0.2 w が落ち、BT...ET は
+            # q ... Q で囲まれていない形
+            xrefs = page.get_contents()
+            rebuilt = (
+                b"q 4 w 40 812 m 550 812 l S "
+                b"BT/helv 20 Tf 2 Tr 50 762 TD (HEADING)Tj ET "
+                b"40 642 m 550 642 l S "
+                b"BT/helv 12 Tf 50 602 TD (KEEP)Tj ET Q"
+            )
+            doc.update_stream(xrefs[0], rebuilt)
+            for x in xrefs[1:]:
+                doc.update_stream(x, b"")
+            _repair_stroked_text_widths(page, before_blocks)
+
+            # 見出しの線幅は 0.2 のまま
+            data = b"\n".join(doc.xref_stream(x) for x in page.get_contents())
+            blocks = _collect_stroked_text_blocks(data)
+            self.assertEqual(len(blocks), 1)
+            self.assertAlmostEqual(blocks[0]["width"], 0.2)
+
+            # BT の前で設定されていた太罫線（4 w）と同じ太さで
+            # 後続の罫線が描かれていること
+            rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
+            rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
+            self.assertGreater(rule2, rule1 * 0.8)
+        finally:
+            doc.close()
+
+    def test_repair_preserves_following_rule_end_to_end(self):
+        """実際の削除の流れでも後続の罫線が太いままになること。
+
+        見出しは q ... Q で囲まれているため、罫線2の線幅は元PDFの
+        時点で 4 であり、削除と修復の後も 4 のままでなければならない。
+        """
+        doc, page = _make_flat_leak_doc()
+        try:
+            rect = page.search_for("DELETE_ME")[0]
+            PDFDocumentManager.apply_text_only_redactions_to_page(page, [rect])
+            self.assertNotIn("DELETE_ME", page.get_text())
+            self.assertIn("HEADING", page.get_text())
+
+            rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
+            rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
+            self.assertGreater(rule2, rule1 * 0.8)
+        finally:
+            doc.close()
+
+    def test_repair_keeps_intentional_width_after_block(self):
+        """ET 直後に意図的に指定された細い線幅を上書きしないこと。
+
+        見出し（BT ... ET）の直後に、次の細い罫線のために 0.5 w が
+        指定されているPDFでは、修復で挿入する復元値（4 w）がその
+        0.5 w を上書きしてはならない。ET 直後へ復元を入れる形なら、
+        後続の 0.5 w が勝って細い罫線のままになる。
+        """
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        try:
+            page.insert_text(fitz.Point(50, 80), "HEADING", fontsize=20)
+            page.insert_text(fitz.Point(50, 140), "DELETE_ME", fontsize=12)
+            page.insert_text(fitz.Point(50, 240), "KEEP", fontsize=12)
+            xrefs = page.get_contents()
+            original = (
+                b"4 w 40 812 m 550 812 l S\n"
+                b"0.2 w BT /helv 20 Tf 1 0 0 1 50 762 Tm 2 Tr (HEADING) Tj ET\n"
+                b"0.5 w 40 642 m 550 642 l S\n"
+                b"BT /helv 12 Tf 1 0 0 1 50 702 Tm (DELETE_ME) Tj ET\n"
+                b"BT /helv 12 Tf 1 0 0 1 50 602 Tm (KEEP) Tj ET\n"
+            )
+            doc.update_stream(xrefs[0], original)
+            for x in xrefs[1:]:
+                doc.update_stream(x, b"")
+
+            rect = page.search_for("DELETE_ME")[0]
+            PDFDocumentManager.apply_text_only_redactions_to_page(page, [rect])
+            self.assertNotIn("DELETE_ME", page.get_text())
+            self.assertIn("HEADING", page.get_text())
+
+            # 罫線1（4 w）に比べて、罫線2（0.5 w）は細いままであること
+            rule1 = _dark_pixels(page, fitz.Rect(40, 25, 550, 35))
+            rule2 = _dark_pixels(page, fitz.Rect(40, 195, 550, 205))
+            self.assertLess(rule2, rule1 * 0.3)
         finally:
             doc.close()
 

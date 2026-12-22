@@ -43,11 +43,28 @@
 - Windows 標準の OCR を使います。Microsoft の利用条件が別途適用されます。
 - OCR は Windows 専用です。
 
+## NDLOCR-Lite（OCR強化版のみ）
+- 国立国会図書館が開発・公開する日本語 OCR「NDLOCR-Lite」を使います。
+  出典：国立国会図書館 NDLOCR-Lite（https://github.com/ndl-lab/ndlocr-lite）
+- プログラムのライセンスは CC BY 4.0 です。
+  （https://creativecommons.org/licenses/by/4.0/deed.ja）
+- NDLOCR-Lite 本体と読み取り用モデル（ONNX）は、国立国会図書館の配布物を
+  改変せずにそのまま使っています。
+- レイアウト認識モデルには DINOv3 を蒸留したモデルが含まれており、
+  Meta の DINOv3 ライセンスも適用されます。本文は同梱の
+  `licenses/DINOv3-LICENSE.md` をご覧ください。軍事・核・諜報などの
+  用途は DINOv3 ライセンスで禁止されています。
+- あわせて使う部品：ONNX Runtime（MIT License、Microsoft）、
+  OpenCV（Apache License 2.0）、NumPy（BSD License）、
+  Pillow（MIT-CMU License）、lxml（BSD License）、
+  PyYAML（MIT License）、tqdm（MIT License / MPL 2.0）。
+
 ## 配布物に含まれるもの
 - 実行ファイル（PyInstaller で作成した exe）
 - ソースコード一式（GitHub の公開リポジトリ、および Release のソースコード）
 - `LICENSE`（AGPL-3.0 全文）
 - この `THIRD_PARTY_NOTICES.md`
+- OCR版では `licenses/DINOv3-LICENSE.md`（DINOv3 ライセンス本文）
 
 なお、各ライブラリ（PyQt6 / Qt / PyMuPDF / Python など）のライセンス全文は
 現時点では配布物に同梱しておらず、本書に一覧と入手先を記載しています。

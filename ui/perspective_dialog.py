@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QPushButton,
     QVBoxLayout,
 )
@@ -29,6 +30,7 @@ from core.photo_to_pdf import (
     build_corrected_image_page_doc,
     detect_document_quad,
     page_render_dpi,
+    validate_perspective_quad,
 )
 from ui.photo_to_pdf_dialog import QuadPreviewWidget
 
@@ -160,6 +162,17 @@ class PerspectiveCorrectionDialog(QDialog):
         self.lbl_result_size.setText(
             f"できあがりの大きさ: 約 {_pt_to_mm(out_w_pt):.0f} × "
             f"{_pt_to_mm(out_h_pt):.0f} mm")
+
+    def accept(self):
+        # 「補正する」を押す前に四隅を検証する。不正（蝶ネクタイ型など）
+        # の場合は警告だけ出してダイアログを閉じず、調整を続けられる
+        # ようにする（先に閉じてしまうと調整が失われるため）。
+        try:
+            validate_perspective_quad(self.preview.quad)
+        except ValueError as e:
+            QMessageBox.warning(self, "🔶 台形補正", str(e))
+            return
+        super().accept()
 
     # -- 公開API -------------------------------------------------------
     @property

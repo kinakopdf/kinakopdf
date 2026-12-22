@@ -789,21 +789,37 @@ def apply_cleaned_image_and_ocr_to_page(
     ocr_chunks: Optional[List[Dict[str, Any]]],
     ocr_img_size: Tuple[int, int],
     apply_cleaned_visual: bool = True,
-) -> None:
+) -> int:
+    """色抜き画像とOCR文字をページへ反映し、埋め込めたブロック数を返す。
+
+    埋め込みは例外を握りつぶして続行する作りのため、呼び出し側が
+    「認識したのに1件も埋め込めなかった」ことを検出できるよう、
+    実際に挿入できた chunk の数を返す。
+    """
     from PyQt6.QtCore import QBuffer, QIODevice
 
+    inserted_count = 0
     with FITZ_LOCK:
         page = doc[page_idx]
         saved_rot = page.rotation % 360
         saved_crop = get_effective_cropbox(page)
         view_rect = fitz.Rect(page.rect)
 
-        if saved_rot != 0:
-            page.set_rotation(0)
-        if saved_crop != page.mediabox:
-            page.set_cropbox(page.mediabox)
-
         try:
+            if saved_rot != 0:
+                page.set_rotation(0)
+            if saved_crop != page.mediabox:
+                # 原点がずれた MediaBox などでは、cropbox を mediabox へ
+                # 広げる操作自体が例外になることがある。その場合は
+                # 今の cropbox のまま処理を続ける（座標計算は saved_crop
+                # 基準なので、そのままでも位置は合う）。
+                try:
+                    page.set_cropbox(page.mediabox)
+                except Exception:
+                    logger.debug(
+                        "Failed to widen cropbox to mediabox; continuing",
+                        exc_info=True,
+                    )
             if apply_cleaned_visual and cleaned_qimg is not None and not cleaned_qimg.isNull():
                 img_to_insert = cleaned_qimg
                 if saved_rot != 0:
@@ -873,6 +889,31 @@ def apply_cleaned_image_and_ocr_to_page(
                     except Exception:
                         fitz_font = None
 
+                def _insert_chunk_text(one_text, view_pt, fs):
+                    raw_pt = view_point_to_raw_pdf_from_geom(
+                        saved_crop, view_rect, saved_rot, view_pt
+                    )
+                    if JAPANESE_FONT:
+                        try:
+                            page.insert_text(
+                                raw_pt, one_text, fontsize=fs,
+                                color=OCR_TEXT_MARKER_RGB, rotate=saved_rot,
+                                fontfile=JAPANESE_FONT, fontname=font_alias, render_mode=3,
+                            )
+                            return True
+                        except Exception:
+                            pass
+                    try:
+                        page.insert_text(
+                            raw_pt, one_text, fontsize=fs,
+                            color=OCR_TEXT_MARKER_RGB, rotate=saved_rot,
+                            fontname="japan", render_mode=3,
+                        )
+                        return True
+                    except Exception:
+                        logger.debug("Failed to insert OCR text chunk", exc_info=True)
+                    return False
+
                 for chunk in ocr_chunks:
                     text_str = str(chunk.get("text", "")).strip()
                     if not text_str:
@@ -885,6 +926,23 @@ def apply_cleaned_image_and_ocr_to_page(
 
                     box_w = max(2.0, vx1 - vx0)
                     box_h = max(4.0, vy1 - vy0)
+
+                    if chunk.get("vertical"):
+                        # 縦書きは1文字ずつ縦に並べて埋め込む（横書きとして
+                        # 1行で入れると、位置も大きさも合わなくなるため）
+                        char_count = max(1, len(text_str))
+                        cell_h = box_h / char_count
+                        fs_v = max(4.0, min(72.0, box_w * 0.88, cell_h * 0.95))
+                        char_x = vx0 + max(0.0, (box_w - fs_v) / 2.0)
+                        any_ok = False
+                        for i, ch in enumerate(text_str):
+                            baseline_y = vy0 + cell_h * i + cell_h * 0.5 + fs_v * 0.36
+                            if _insert_chunk_text(ch, fitz.Point(char_x, baseline_y), fs_v):
+                                any_ok = True
+                        if any_ok:
+                            inserted_count += 1
+                        continue
+
                     est_fs = max(4.5, min(72.0, box_h * 0.88))
                     if fitz_font is not None:
                         try:
@@ -895,31 +953,18 @@ def apply_cleaned_image_and_ocr_to_page(
                             pass
 
                     view_baseline_pt = fitz.Point(vx0, vy0 + box_h * 0.84)
-                    raw_baseline_pt = view_point_to_raw_pdf_from_geom(
-                        saved_crop, view_rect, saved_rot, view_baseline_pt
-                    )
-                    inserted = False
-                    if JAPANESE_FONT:
-                        try:
-                            page.insert_text(
-                                raw_baseline_pt, text_str, fontsize=est_fs,
-                                color=OCR_TEXT_MARKER_RGB, rotate=saved_rot,
-                                fontfile=JAPANESE_FONT, fontname=font_alias, render_mode=3,
-                            )
-                            inserted = True
-                        except Exception:
-                            inserted = False
-                    if not inserted:
-                        try:
-                            page.insert_text(
-                                raw_baseline_pt, text_str, fontsize=est_fs,
-                                color=OCR_TEXT_MARKER_RGB, rotate=saved_rot,
-                                fontname="japan", render_mode=3,
-                            )
-                        except Exception:
-                            logger.debug("Failed to insert OCR text chunk", exc_info=True)
+                    if _insert_chunk_text(text_str, view_baseline_pt, est_fs):
+                        inserted_count += 1
         finally:
-            if page.rotation != saved_rot:
-                page.set_rotation(saved_rot)
-            if saved_crop != page.mediabox:
-                page.set_cropbox(saved_crop)
+            # 復元は必ず試みる（片方が失敗しても、もう片方は戻す）
+            try:
+                if page.rotation != saved_rot:
+                    page.set_rotation(saved_rot)
+            except Exception:
+                logger.debug("Failed to restore page rotation", exc_info=True)
+            try:
+                if fitz.Rect(page.cropbox) != saved_crop:
+                    page.set_cropbox(saved_crop)
+            except Exception:
+                logger.debug("Failed to restore cropbox", exc_info=True)
+    return inserted_count
