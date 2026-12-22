@@ -19,23 +19,28 @@ from PyQt6.QtGui import (
 from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
     QFileDialog,
+    QFormLayout,
     QGraphicsView,
     QInputDialog,
     QLabel,
     QLineEdit,
+    QListWidget,
     QMainWindow,
     QMenu,
     QMessageBox,
     QProgressDialog,
     QPushButton,
+    QSpinBox,
     QStyle,
     QToolBar,
     QToolButton,
+    QVBoxLayout,
 )
 
 from core import (
@@ -57,11 +62,14 @@ from ui import (
     sync_color_combo,
 )
 from core.commands import (
+    FillFormFieldsCommand,
     AddAnnotationCommand,
     EditAnnotationCommand,
     RemoveAnnotationCommand,
     RemoveMultipleAnnotationsCommand,
     ReplacePageAnnotationsCommand,
+    ReplacePagesContentCommand,
+    ReplaceTocCommand,
 )
 from core.geometry import (
     APP_NAME,
@@ -85,6 +93,31 @@ from core.pdf_loader import (
     FolderNotReadableError,
     load_folder_as_merged_document,
 )
+from core.trial_tools import (
+    STAMP_PRESETS,
+    apply_header_footer,
+    apply_stamp_to_doc,
+    apply_toc_to_pdf_bytes,
+    compress_pdf_bytes,
+    encrypt_pdf_bytes,
+    fill_form_fields,
+    flatten_form_fields,
+    get_bookmarks,
+    list_form_fields,
+    normalize_toc_entries,
+    parse_page_ranges,
+    split_pdf_bytes,
+    strip_password_pdf_bytes,
+)
+from ui.accounting_dialogs import (
+    show_compare_dialog,
+    show_cross_search_dialog,
+    show_densho_rename_dialog,
+    show_invoice_dialog,
+    show_pii_dialog,
+    show_signature_dialog,
+    show_voucher_dialog,
+)
 from core.text_tools import (
     extract_page_spans,
     extract_page_texts,
@@ -98,9 +131,41 @@ from ui.dialogs import TextEditDeleteDialog
 from ui.page_manager import PageManager
 from ui.toolbar_layout_dialog import DEFAULT_TITLES, ToolbarLayoutDialog
 from ui.pdf_viewer import PDFViewer
+from ui.photo_to_pdf_dialog import PhotoToPdfDialog
+from ui.receipt_split_dialog import ReceiptSplitDialog
 from ui.region_ocr_ext import DirectViewerRegionOCRController
 from ui.reader_store import ReaderStore
 from ui.spread_reader import FullscreenSpreadReader
+
+
+# ============================================================
+# 印刷まわりの共通計算（プレビューと実印刷で同じ結果にするため共有する）
+# ============================================================
+PRINT_SHEET_MARGIN_PT = 14.0  # 「余白あり」モードの余白（pt）
+PRINT_GRID_MAX_PAGES = 24  # 一覧プレビューで描画する最大ページ数
+
+
+def print_margin_pt(scale_mode) -> float:
+    """印刷スケールモードに応じた余白（pt）。プレビューと実印刷で共通。"""
+    return PRINT_SHEET_MARGIN_PT if scale_mode == "fit_margin" else 0.0
+
+
+def fit_size_within(content_w, content_h, avail_w, avail_h):
+    """縦横比を保ったまま avail 内に収まる描画サイズ (w, h) を返す。"""
+    if content_w <= 0 or content_h <= 0 or avail_w <= 0 or avail_h <= 0:
+        return 0.0, 0.0
+    ratio = min(avail_w / content_w, avail_h / content_h)
+    return content_w * ratio, content_h * ratio
+
+
+def print_grid_status_text(total_sel: int) -> str:
+    """一覧プレビューのステータス表示。上限を超える場合はその旨を明記する。"""
+    if total_sel > PRINT_GRID_MAX_PAGES:
+        return (
+            f" 一覧（全 {total_sel} ページ中 "
+            f"最大{PRINT_GRID_MAX_PAGES}ページまで表示） "
+        )
+    return f" 全 {total_sel} ページ一覧 "
 
 
 class MainWindow(QMainWindow):
@@ -173,6 +238,7 @@ class MainWindow(QMainWindow):
         self.viewer.escapePressed.connect(self._on_escape_pressed)
 
         self.init_toolbar()
+        self._sync_undo_redo_actions()
         self._direct_region_ocr_ctrl = DirectViewerRegionOCRController(self, self.viewer)
         self.viewer.region_ocr_controller = self._direct_region_ocr_ctrl
         self._apply_initial_geometry()
@@ -423,9 +489,11 @@ class MainWindow(QMainWindow):
 
         act_undo = self.add_action(top_toolbar, "↶ 元に戻す", self.viewer.undo)
         act_undo.setShortcut(QKeySequence.StandardKey.Undo)
+        self.act_undo = act_undo
 
         act_redo = self.add_action(top_toolbar, "↷ やり直し", self.viewer.redo)
         act_redo.setShortcut(QKeySequence.StandardKey.Redo)
+        self.act_redo = act_redo
 
         top_toolbar.addSeparator()
 
@@ -657,6 +725,40 @@ class MainWindow(QMainWindow):
         self.btn_clear_sum.clicked.connect(self.viewer.clear_calc_selection)
         self.btn_clear_sum.setEnabled(False)
         edit_toolbar.addWidget(self.btn_clear_sum)
+
+        self.addToolBarBreak()
+
+        # 試作多機能版（feature/trial-multi）の P0 機能
+        trial_toolbar = QToolBar("試作機能ツールバー")
+        trial_toolbar.setMovable(False)
+        self.addToolBar(trial_toolbar)
+        trial_label = QLabel(" 🧪 試作: ")
+        trial_label.setStyleSheet("font-weight: bold; padding-left: 4px;")
+        trial_toolbar.addWidget(trial_label)
+        self.add_action(trial_toolbar, "🔐 パスワード", self.trial_password_dialog)
+        self.add_action(trial_toolbar, "🗜 圧縮して保存", self.trial_compress_dialog)
+        self.add_action(trial_toolbar, "✂ 分割", self.trial_split_dialog)
+        self.add_action(trial_toolbar, "📝 フォーム入力", self.trial_form_dialog)
+        self.add_action(trial_toolbar, "🔴 印鑑・スタンプ", self.trial_stamp_dialog)
+        self.add_action(trial_toolbar, "🔖 しおり", self.trial_bookmark_dialog)
+        self.add_action(trial_toolbar, "🔢 ヘッダー/透かし", self.trial_header_footer_dialog)
+        self.add_action(trial_toolbar, "📷 写真をPDF化", self.trial_photo_to_pdf_dialog)
+
+        # 試作多機能版（feature/trial-multi）の P1 機能（会計向け）
+        p1_toolbar = QToolBar("会計試作ツールバー")
+        p1_toolbar.setMovable(False)
+        self.addToolBar(p1_toolbar)
+        p1_label = QLabel(" 📒 会計試作: ")
+        p1_label.setStyleSheet("font-weight: bold; padding-left: 4px;")
+        p1_toolbar.addWidget(p1_label)
+        self.add_action(p1_toolbar, "📑 レシート分割", self.trial_receipt_split_dialog)
+        self.add_action(p1_toolbar, "🧾 証憑一覧Excel", self.trial_voucher_dialog)
+        self.add_action(p1_toolbar, "🗂 電帳法リネーム", self.trial_densho_rename_dialog)
+        self.add_action(p1_toolbar, "🔢 インボイス番号", self.trial_invoice_dialog)
+        self.add_action(p1_toolbar, "🔍 複数PDF検索", self.trial_cross_search_dialog)
+        self.add_action(p1_toolbar, "⇄ PDF比較", self.trial_compare_dialog)
+        self.add_action(p1_toolbar, "🙈 個人情報墨消し", self.trial_pii_dialog)
+        self.add_action(p1_toolbar, "✍️ 署名挿入", self.trial_signature_dialog)
 
         # 保存済みの配置（なければ既定配置）を反映する
         self._apply_toolbar_layout()
@@ -1058,8 +1160,24 @@ class MainWindow(QMainWindow):
                 has_doc = False
         self.act_text_data.setEnabled(has_doc)
 
+    def _sync_undo_redo_actions(self):
+        """「元に戻す」「やり直し」ボタンの有効/無効を、履歴の有無で切り替える。
+        保存時に復旧不可の履歴は消えるため（discard_irreversible_after_save）、
+        保存直後は墨消しだけしか履歴がなければ両方とも無効になる。
+        （ローカル側のボタン連動を採用。origin 側にはなかった）"""
+        if not hasattr(self, "act_undo") or not hasattr(self, "act_redo"):
+            return
+        try:
+            can_undo = bool(self.viewer.history.undo_stack)
+            can_redo = bool(self.viewer.history.redo_stack)
+        except Exception:
+            can_undo = can_redo = False
+        self.act_undo.setEnabled(can_undo)
+        self.act_redo.setEnabled(can_redo)
+
     def update_window_title(self):
         self._sync_text_data_action()
+        self._sync_undo_redo_actions()
         if not self.viewer.current_pdf:
             self.setWindowTitle(APP_NAME)
             return
@@ -1398,6 +1516,634 @@ class MainWindow(QMainWindow):
             return
 
         self.save_to_path(filepath, allow_strip_encryption=allow_strip)
+
+    # ============================================================
+    # 試作多機能版 P0（feature/trial-multi）
+    # ============================================================
+
+    def _trial_require_doc(self):
+        doc = self.viewer.current_pdf
+        if not doc or len(doc) == 0:
+            QMessageBox.information(self, "案内", "PDFが開かれていません。先にPDFを開いてください。")
+            return None
+        return doc
+
+    def _trial_export_bytes(self):
+        """編集中の注釈を焼き込んだ現在の文書をバイト列で取り出す。"""
+        doc = self.viewer.current_pdf
+        data = PDFDocumentManager.extract_pages_as_bytes(
+            doc, list(range(len(doc))), self.viewer.page_annotations)
+        try:
+            toc = doc.get_toc()
+        except Exception:
+            toc = []
+        return apply_toc_to_pdf_bytes(data, toc)
+
+    def _trial_write_bytes(self, data, title, default_name):
+        filepath, _ = QFileDialog.getSaveFileName(self, title, default_name, "PDF Files (*.pdf)")
+        if not filepath:
+            return None
+        if not filepath.lower().endswith(".pdf"):
+            filepath += ".pdf"
+        try:
+            Path(filepath).write_bytes(data)
+        except Exception as e:
+            QMessageBox.critical(self, "保存エラー", f"保存に失敗しました。\n{e}")
+            return None
+        self.statusBar().showMessage(f"保存完了: {filepath}")
+        return filepath
+
+    def _trial_mark_modified_and_refresh(self):
+        self.viewer.history.mark_unsaved()
+        self.viewer.render_page(rebuild_base=True)
+        self.update_window_title()
+
+    def _trial_apply_to_pages(self, page_indices, apply_fn, irreversible_after_save=False):
+        """一時文書に apply_fn を適用し、ReplacePagesContentCommand で Undo 可能にする。
+
+        page_indices は 0始まりの対象ページ一覧。apply_fn は一時文書（対象ページだけを
+        同じ順序で含む fitz.Document）を受け取り、必要なら戻り値を返す。
+        成功時は apply_fn の戻り値を返し、失敗時は例外を送出する（文書は変更されない）。
+
+        試作機能が文書を直接書き換えると、後から別の操作の Undo がその変更を
+        黙って消してしまうため（監査 #1）、必ずこの経路を使うこと。
+        irreversible_after_save=True の操作（個人情報の墨消しなど）は、
+        保存後に Undo で復旧できないよう、保存時に履歴から破棄される。
+        """
+        doc = self.viewer.current_pdf
+        if doc is None:
+            raise ValueError("PDFが開かれていません。")
+        indices = sorted({int(i) for i in page_indices})
+        if not indices:
+            raise ValueError("対象ページがありません。")
+        tmp = fitz.open()
+        try:
+            with FITZ_LOCK:
+                for p_idx in indices:
+                    if not (0 <= p_idx < len(doc)):
+                        raise ValueError(f"ページ番号が範囲外です: {p_idx + 1}")
+                    tmp.insert_pdf(doc, from_page=p_idx, to_page=p_idx)
+            result = apply_fn(tmp)
+            cmd = ReplacePagesContentCommand(
+                doc=doc,
+                page_indices=indices,
+                new_pages_doc=tmp,
+                page_annotations=self.viewer.page_annotations,
+                prev_page_idx=self.viewer.current_page_idx,
+                take_ownership=True,
+                irreversible_after_save=irreversible_after_save,
+            )
+            tmp = None  # 所有権はコマンドへ移る
+            cmd.redo(self.viewer)
+            self.viewer.history.push(cmd)
+            self.update_window_title()
+            return result
+        finally:
+            if tmp is not None:
+                with FITZ_LOCK:
+                    tmp.close()
+
+    def trial_password_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        was_encrypted = bool(
+            getattr(self.viewer, "current_pdf_was_encrypted", False)
+            or PDFDocumentManager._is_encrypted_document(doc)
+        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("パスワード設定 / 解除")
+        layout = QFormLayout(dlg)
+        mode_combo = QComboBox(dlg)
+        mode_combo.addItem("パスワードを設定する", "set")
+        if was_encrypted:
+            mode_combo.addItem("パスワードを解除する（保護なしで保存）", "remove")
+        layout.addRow("操作:", mode_combo)
+        pw_edit = QLineEdit(dlg)
+        pw_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        pw_edit.setPlaceholderText("開くときに必要なパスワード")
+        layout.addRow("パスワード:", pw_edit)
+        pw2_edit = QLineEdit(dlg)
+        pw2_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        pw2_edit.setPlaceholderText("確認のためもう一度入力")
+        layout.addRow("パスワード（確認）:", pw2_edit)
+        btns = QPushButton("実行", dlg)
+        layout.addRow(btns)
+        btns.clicked.connect(dlg.accept)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        mode = mode_combo.currentData()
+        try:
+            data = self._trial_export_bytes()
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"PDFの取り出しに失敗しました。\n{e}")
+            return
+        if mode == "remove":
+            reply = QMessageBox.question(
+                self, "確認",
+                "パスワード保護を解除して保存します。よろしいですか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            # 取り出したバイト列は既に暗号化なしの状態。
+            name = Path(self.viewer.current_file or "document.pdf").stem + "_解除.pdf"
+            saved = self._trial_write_bytes(data, "パスワード解除したPDFを保存", name)
+            if saved:
+                QMessageBox.information(self, "完了", f"パスワードを解除して保存しました。\n{saved}")
+            return
+        password = pw_edit.text()
+        if not password:
+            QMessageBox.warning(self, "エラー", "パスワードを入力してください。")
+            return
+        if password != pw2_edit.text():
+            QMessageBox.warning(self, "エラー", "パスワード（確認）が一致しません。")
+            return
+        try:
+            enc = encrypt_pdf_bytes(data, password)
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"パスワード設定に失敗しました。\n{e}")
+            return
+        name = Path(self.viewer.current_file or "document.pdf").stem + "_保護.pdf"
+        saved = self._trial_write_bytes(enc, "パスワード付きPDFを保存", name)
+        if saved:
+            QMessageBox.information(
+                self, "完了",
+                f"パスワード付きで保存しました。\n{saved}\n"
+                "このファイルを開くときはパスワードの入力が必要です。")
+
+    def trial_compress_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("PDF圧縮")
+        layout = QFormLayout(dlg)
+        dim_spin = QSpinBox(dlg)
+        dim_spin.setRange(400, 3000)
+        dim_spin.setSingleStep(100)
+        dim_spin.setValue(1200)
+        dim_spin.setSuffix(" px")
+        layout.addRow("画像の最大辺:", dim_spin)
+        q_spin = QSpinBox(dlg)
+        q_spin.setRange(10, 95)
+        q_spin.setValue(75)
+        layout.addRow("JPEG画質:", q_spin)
+        note = QLabel("画像を縮小・JPEG再圧縮し、不要なデータを除去して保存します。\n"
+                      "元のファイルは変更されません。", dlg)
+        layout.addRow(note)
+        btns = QPushButton("圧縮して保存", dlg)
+        layout.addRow(btns)
+        btns.clicked.connect(dlg.accept)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            data = self._trial_export_bytes()
+            out, stats = compress_pdf_bytes(
+                data, max_image_dim=dim_spin.value(), jpeg_quality=q_spin.value())
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"圧縮に失敗しました。\n{e}")
+            return
+        name = Path(self.viewer.current_file or "document.pdf").stem + "_圧縮.pdf"
+        saved = self._trial_write_bytes(out, "圧縮したPDFを保存", name)
+        if saved:
+            before = stats["original_size"] / 1024
+            after = stats["compressed_size"] / 1024
+            ratio = 100.0 * stats["compressed_size"] / max(1, stats["original_size"])
+            QMessageBox.information(
+                self, "圧縮完了",
+                f"保存しました。\n{saved}\n\n"
+                f"圧縮前: {before:.0f} KB → 圧縮後: {after:.0f} KB（{ratio:.0f}%）\n"
+                f"画像の再圧縮: {stats['images_processed']}件")
+
+    def trial_split_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        total = len(doc)
+        spec, ok = QInputDialog.getText(
+            self, "PDF分割",
+            f"分割するページ範囲を入力してください（全{total}ページ）\n例: 1-3,5",
+            QLineEdit.EchoMode.Normal, "")
+        if not ok or not spec.strip():
+            return
+        try:
+            ranges = parse_page_ranges(spec, total)
+        except ValueError as e:
+            QMessageBox.warning(self, "エラー", str(e))
+            return
+        folder = QFileDialog.getExistingDirectory(self, "分割したPDFの保存先フォルダを選択")
+        if not folder:
+            return
+        try:
+            data = self._trial_export_bytes()
+            parts = split_pdf_bytes(data, ranges)
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"分割に失敗しました。\n{e}")
+            return
+        stem = Path(self.viewer.current_file or "document.pdf").stem
+        saved = []
+        for (start, end), part in zip(ranges, parts):
+            fname = f"{stem}_{start + 1}-{end + 1}.pdf"
+            path = str(Path(folder) / fname)
+            try:
+                Path(path).write_bytes(part)
+                saved.append(path)
+            except Exception as e:
+                QMessageBox.critical(self, "保存エラー", f"{fname} の保存に失敗しました。\n{e}")
+                return
+        QMessageBox.information(
+            self, "分割完了",
+            f"{len(saved)}件のPDFに分割して保存しました。\n" + "\n".join(saved))
+
+    def trial_form_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        fields = list_form_fields(doc)
+        if not fields:
+            QMessageBox.information(self, "案内", "このPDFには入力できるフォーム欄がありません。")
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("フォーム入力")
+        vbox = QVBoxLayout(dlg)
+        vbox.addWidget(QLabel(f"フォーム欄: {len(fields)}件（同じ名前の欄はまとめて入力されます）"))
+        form = QFormLayout()
+        editors = {}
+        seen = set()
+        for f in fields:
+            name = f["name"]
+            if name in seen:
+                continue
+            seen.add(name)
+            if f["type"] == fitz.PDF_WIDGET_TYPE_CHECKBOX:
+                editor = QCheckBox(dlg)
+                editor.setChecked(bool(f["value"]))
+            else:
+                editor = QLineEdit(dlg)
+                editor.setText("" if f["value"] is None else str(f["value"]))
+            editors[name] = editor
+            form.addRow(f"{name}（{f['type_name']}・p.{f['page']}）:", editor)
+        vbox.addLayout(form)
+        btn_fill = QPushButton("入力を反映する", dlg)
+        btn_flat = QPushButton("フラット化する（フォームを通常の表示に固定）", dlg)
+        vbox.addWidget(btn_fill)
+        vbox.addWidget(btn_flat)
+        result = {}
+
+        def _on_fill():
+            values = {}
+            for name, editor in editors.items():
+                values[name] = editor.isChecked() if isinstance(editor, QCheckBox) else editor.text()
+            result["action"] = "fill"
+            result["values"] = values
+            dlg.accept()
+
+        def _on_flat():
+            result["action"] = "flatten"
+            dlg.accept()
+
+        btn_fill.clicked.connect(_on_fill)
+        btn_flat.clicked.connect(_on_flat)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        if result.get("action") == "fill":
+            values = result["values"]
+            field_names = {f["name"] for f in fields}
+            filled = sum(1 for f in fields if f["name"] in values)
+            missing = [name for name in values if name not in field_names]
+            try:
+                cmd = FillFormFieldsCommand(doc, values)
+                cmd.redo(self.viewer)
+                self.viewer.history.push(cmd)
+                self.update_window_title()
+            except Exception as e:
+                QMessageBox.critical(self, "エラー", f"入力に失敗しました。\n{e}")
+                return
+            res = {"filled": filled, "missing": missing}
+            msg = f"{res['filled']}件の欄に入力しました。"
+            if res["missing"]:
+                msg += f"\n見つからなかった欄: {', '.join(res['missing'])}"
+            QMessageBox.information(self, "完了", msg + "\n保存すると反映されます。")
+        elif result.get("action") == "flatten":
+            reply = QMessageBox.question(
+                self, "確認",
+                "フォーム欄を通常の表示に固定します。\n固定すると後から入力内容を変更できなくなります。続行しますか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            target_pages = sorted({f["page"] - 1 for f in list_form_fields(doc)})
+            if not target_pages:
+                QMessageBox.information(self, "案内", "このPDFには入力できるフォーム欄がありません。")
+                return
+            try:
+                res = self._trial_apply_to_pages(
+                    target_pages, lambda tmp: flatten_form_fields(tmp))
+            except Exception as e:
+                QMessageBox.critical(self, "エラー", f"固定に失敗しました。\n{e}")
+                return
+            QMessageBox.information(
+                self, "完了", f"{res['flattened']}件の欄を固定しました。\n保存すると反映されます。")
+
+    def trial_stamp_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("印鑑・スタンプ")
+        layout = QFormLayout(dlg)
+        kind_combo = QComboBox(dlg)
+        kind_combo.addItem("丸い印鑑（名字＋日付）", "seal")
+        kind_combo.addItem("角いスタンプ（済・確認など）", "stamp")
+        layout.addRow("種類:", kind_combo)
+        text_edit = QLineEdit(dlg)
+        text_edit.setPlaceholderText("印鑑は名字、スタンプは「済」「確認」など")
+        layout.addRow("文字:", text_edit)
+        preset_combo = QComboBox(dlg)
+        preset_combo.addItem("（プリセットなし）", "")
+        for preset in STAMP_PRESETS:
+            preset_combo.addItem(preset, preset)
+        preset_combo.currentIndexChanged.connect(
+            lambda i: text_edit.setText(preset_combo.currentData() or text_edit.text()))
+        layout.addRow("プリセット:", preset_combo)
+        date_edit = QLineEdit(dlg)
+        date_edit.setPlaceholderText("例: 2026.11.18（印鑑のみ・空欄可）")
+        layout.addRow("日付:", date_edit)
+        page_spin = QSpinBox(dlg)
+        page_spin.setRange(1, len(doc))
+        page_spin.setValue(self.viewer.current_page_idx + 1)
+        layout.addRow("ページ:", page_spin)
+        pos_combo = QComboBox(dlg)
+        for label, key in (("右上", "tr"), ("右下", "br"), ("左上", "tl"),
+                           ("左下", "bl"), ("中央", "center")):
+            pos_combo.addItem(label, key)
+        layout.addRow("位置:", pos_combo)
+        size_spin = QSpinBox(dlg)
+        size_spin.setRange(30, 200)
+        size_spin.setValue(60)
+        size_spin.setSuffix(" pt")
+        layout.addRow("サイズ（直径/幅）:", size_spin)
+        btns = QPushButton("押す", dlg)
+        layout.addRow(btns)
+        btns.clicked.connect(dlg.accept)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        text = text_edit.text().strip()
+        if not text:
+            QMessageBox.warning(self, "エラー", "文字を入力してください。")
+            return
+        page_no = page_spin.value()
+        size = size_spin.value()
+        kind = kind_combo.currentData()
+        date_text = date_edit.text().strip() or None
+        pos = pos_combo.currentData()
+
+        def _apply_stamp(tmp):
+            pg = tmp[0]
+            if kind == "seal":
+                height = size
+            else:
+                height = max(30, int(size * 0.6))
+            margin = 36
+            if pos == "tr":
+                x0, y0 = pg.rect.width - margin - size, margin
+            elif pos == "br":
+                x0, y0 = pg.rect.width - margin - size, pg.rect.height - margin - height
+            elif pos == "tl":
+                x0, y0 = margin, margin
+            elif pos == "bl":
+                x0, y0 = margin, pg.rect.height - margin - height
+            else:
+                x0 = (pg.rect.width - size) / 2.0
+                y0 = (pg.rect.height - height) / 2.0
+            return apply_stamp_to_doc(
+                tmp, 1, kind, fitz.Rect(x0, y0, x0 + size, y0 + height),
+                text=text, date_text=date_text)
+
+        try:
+            self._trial_apply_to_pages([page_no - 1], _apply_stamp)
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"スタンプを押せませんでした。\n{e}")
+            return
+        self.statusBar().showMessage(f"{page_no}ページ目にスタンプを押しました。保存すると反映されます。")
+
+    def trial_bookmark_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("しおり表示・編集")
+        vbox = QVBoxLayout(dlg)
+        lst = QListWidget(dlg)
+        vbox.addWidget(lst)
+
+        def _refresh_list():
+            lst.clear()
+            for i, mark in enumerate(get_bookmarks(doc)):
+                indent = "　" * (mark["level"] - 1)
+                lst.addItem(f"{indent}{mark['title']}  （p.{mark['page']}）")
+
+        _refresh_list()
+        btn_add = QPushButton("追加（現在のページにしおりを作る）", dlg)
+        btn_rename = QPushButton("名前を変更", dlg)
+        btn_delete = QPushButton("削除", dlg)
+        btn_jump = QPushButton("選択したしおりのページへ移動", dlg)
+        for b in (btn_add, btn_rename, btn_delete, btn_jump):
+            vbox.addWidget(b)
+
+        def _selected_index():
+            row = lst.currentRow()
+            if row < 0:
+                QMessageBox.information(dlg, "案内", "一覧からしおりを選択してください。")
+                return None
+            return row
+
+        def _apply_toc_change(new_entries):
+            """しおり一覧の変更を ReplaceTocCommand で Undo 可能に適用する。"""
+            old_toc = [list(e) for e in doc.get_toc()]
+            new_toc = normalize_toc_entries(new_entries, len(doc))
+            cmd = ReplaceTocCommand(old_toc, new_toc)
+            cmd.redo(self.viewer)
+            self.viewer.history.push(cmd)
+            self.update_window_title()
+
+        def _on_add():
+            title, ok = QInputDialog.getText(dlg, "しおり追加", "しおりのタイトル:")
+            if not ok or not title.strip():
+                return
+            try:
+                entries = get_bookmarks(doc)
+                entries.append({"level": 1, "title": title.strip(),
+                                "page": self.viewer.current_page_idx + 1})
+                _apply_toc_change(entries)
+            except Exception as e:
+                QMessageBox.warning(dlg, "エラー", str(e))
+                return
+            _refresh_list()
+
+        def _on_rename():
+            idx = _selected_index()
+            if idx is None:
+                return
+            old = get_bookmarks(doc)[idx]["title"]
+            title, ok = QInputDialog.getText(dlg, "名前を変更", "新しい名前:", text=old)
+            if not ok or not title.strip():
+                return
+            try:
+                entries = get_bookmarks(doc)
+                entries[idx]["title"] = title.strip()
+                _apply_toc_change(entries)
+            except Exception as e:
+                QMessageBox.warning(dlg, "エラー", str(e))
+                return
+            _refresh_list()
+
+        def _on_delete():
+            idx = _selected_index()
+            if idx is None:
+                return
+            mark = get_bookmarks(doc)[idx]
+            reply = QMessageBox.question(
+                dlg, "確認", f"しおり「{mark['title']}」を削除しますか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No)
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+            try:
+                entries = get_bookmarks(doc)
+                del entries[idx]
+                _apply_toc_change(entries)
+            except Exception as e:
+                QMessageBox.warning(dlg, "エラー", str(e))
+                return
+            _refresh_list()
+
+        def _on_jump():
+            idx = _selected_index()
+            if idx is None:
+                return
+            page_no = get_bookmarks(doc)[idx]["page"]
+            self.viewer.load_pdf(doc, page_no - 1, fit_view=True)
+            dlg.accept()
+
+        btn_add.clicked.connect(_on_add)
+        btn_rename.clicked.connect(_on_rename)
+        btn_delete.clicked.connect(_on_delete)
+        btn_jump.clicked.connect(_on_jump)
+        dlg.exec()
+
+    def trial_header_footer_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("ヘッダー / フッター・ページ番号・透かし")
+        layout = QFormLayout(dlg)
+        header_edit = QLineEdit(dlg)
+        header_edit.setPlaceholderText("例: きなこPDF（{page}/{total} も使えます）")
+        layout.addRow("ヘッダー:", header_edit)
+        footer_edit = QLineEdit(dlg)
+        footer_edit.setPlaceholderText("例: 社外秘")
+        layout.addRow("フッター:", footer_edit)
+        num_check = QCheckBox("ページ番号を入れる", dlg)
+        layout.addRow(num_check)
+        num_template = QLineEdit(dlg)
+        num_template.setText("{page} / {total}")
+        layout.addRow("ページ番号の形式:", num_template)
+        wm_edit = QLineEdit(dlg)
+        wm_edit.setPlaceholderText("例: DRAFT・社外秘（空欄なら透かしなし）")
+        layout.addRow("透かし文字:", wm_edit)
+        wm_size = QSpinBox(dlg)
+        wm_size.setRange(12, 120)
+        wm_size.setValue(48)
+        layout.addRow("透かしの文字サイズ:", wm_size)
+        wm_rot = QSpinBox(dlg)
+        wm_rot.setRange(-90, 90)
+        wm_rot.setValue(45)
+        wm_rot.setSuffix("°")
+        layout.addRow("透かしの角度:", wm_rot)
+        note = QLabel("全ページに描き込みます。保存するとPDFに反映されます。", dlg)
+        layout.addRow(note)
+        btns = QPushButton("適用する", dlg)
+        layout.addRow(btns)
+        btns.clicked.connect(dlg.accept)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        header = header_edit.text().strip()
+        footer = footer_edit.text().strip()
+        show_number = num_check.isChecked()
+        number_template = num_template.text().strip() or "{page} / {total}"
+        watermark = wm_edit.text().strip()
+        wm_fontsize = float(wm_size.value())
+        wm_rotation = int(wm_rot.value())
+        try:
+            res = self._trial_apply_to_pages(
+                list(range(len(doc))),
+                lambda tmp: apply_header_footer(
+                    tmp,
+                    header=header,
+                    footer=footer,
+                    show_page_number=show_number,
+                    page_number_template=number_template,
+                    watermark=watermark,
+                    watermark_fontsize=wm_fontsize,
+                    watermark_rotation=wm_rotation,
+                ),
+            )
+        except ValueError as e:
+            QMessageBox.warning(self, "エラー", str(e))
+            return
+        except Exception as e:
+            QMessageBox.critical(self, "エラー", f"適用に失敗しました。\n{e}")
+            return
+        QMessageBox.information(
+            self, "完了", f"{res['pages']}ページに適用しました。\n保存するとPDFに反映されます。")
+
+    def trial_receipt_split_dialog(self):
+        doc = self._trial_require_doc()
+        if doc is None:
+            return
+        data = self._trial_export_bytes()
+        work = fitz.open(stream=data, filetype="pdf")
+        try:
+            stem = Path(self.viewer.current_file or "document.pdf").stem
+            dlg = ReceiptSplitDialog(self, work, stem)
+            dlg.exec()
+        finally:
+            work.close()
+
+    def trial_photo_to_pdf_dialog(self):
+        # 写真から新規PDFを作る機能なので、PDFが開かれていなくても使える
+        dlg = PhotoToPdfDialog(self)
+        dlg.exec()
+
+    # 試作多機能版 P1（feature/trial-multi・会計向け）
+    # コア処理は core/accounting_tools.py、ダイアログは ui/accounting_dialogs.py
+    # ============================================================
+
+    def trial_voucher_dialog(self):
+        show_voucher_dialog(self)
+
+    def trial_densho_rename_dialog(self):
+        show_densho_rename_dialog(self)
+
+    def trial_invoice_dialog(self):
+        show_invoice_dialog(self)
+
+    def trial_cross_search_dialog(self):
+        show_cross_search_dialog(self)
+
+    def trial_compare_dialog(self):
+        show_compare_dialog(self)
+
+    def trial_pii_dialog(self):
+        show_pii_dialog(self)
+
+    def trial_signature_dialog(self):
+        show_signature_dialog(self)
 
     def print_file(self):
         """
@@ -1773,7 +2519,7 @@ class MainWindow(QMainWindow):
             page = work_doc[page_idx]
             pr = page.rect
             scale_mode = combo_scale.currentData()
-            margin_pt = 14.0 if scale_mode == "fit_margin" else 0.0
+            margin_pt = print_margin_pt(scale_mode)
 
             avail_w_pt = max(20.0, paper_w_pt - margin_pt * 2.0)
             avail_h_pt = max(20.0, paper_h_pt - margin_pt * 2.0)
@@ -1782,9 +2528,9 @@ class MainWindow(QMainWindow):
                 draw_w_pt = pr.width
                 draw_h_pt = pr.height
             else:
-                ratio = min(avail_w_pt / max(1.0, pr.width), avail_h_pt / max(1.0, pr.height))
-                draw_w_pt = pr.width * ratio
-                draw_h_pt = pr.height * ratio
+                draw_w_pt, draw_h_pt = fit_size_within(
+                    max(1.0, pr.width), max(1.0, pr.height),
+                    avail_w_pt, avail_h_pt)
 
             draw_w_px = max(1, int(round(draw_w_pt * scale_pt_to_px)))
             draw_h_px = max(1, int(round(draw_h_pt * scale_pt_to_px)))
@@ -1879,11 +2625,11 @@ class MainWindow(QMainWindow):
 
                 preview_scene.setSceneRect(QRectF(-20.0, -20.0, pw + 50.0, ph + 50.0))
             else:
-                lbl_page_status.setText(f" 全 {total_sel} ページ一覧 ")
+                lbl_page_status.setText(print_grid_status_text(total_sel))
                 btn_prev.setEnabled(False)
                 btn_next.setEnabled(False)
 
-                max_grid_pages = min(total_sel, 24)
+                max_grid_pages = min(total_sel, PRINT_GRID_MAX_PAGES)
                 cols = max(1, min(4, int(math.ceil(math.sqrt(max_grid_pages)))))
                 grid_dpi = 130 if max_grid_pages <= 9 else 96
 
@@ -2025,24 +2771,29 @@ class MainWindow(QMainWindow):
                     ):
                         continue
 
+                    # プレビューと同じ余白を実印刷にも付ける（「余白あり」時）。
+                    # 余白を引いた残りの領域にフィットさせることで、
+                    # プレビュー表示と印刷結果の大きさ・位置が一致する。
+                    margin_pt = print_margin_pt(scale_mode)
+                    if margin_pt > 0:
+                        eff_dpi = dpi if dpi and dpi > 0 else render_dpi
+                        m_px = margin_pt / 72.0 * eff_dpi
+                        target_rect = target_rect.adjusted(
+                            m_px, m_px, -m_px, -m_px)
+                        if target_rect.width() <= 0 or target_rect.height() <= 0:
+                            continue
+
                     if scale_mode == "actual" and dpi > 0:
                         draw_w = (page.rect.width / 72.0) * dpi
                         draw_h = (page.rect.height / 72.0) * dpi
                         draw_x = target_rect.left() + (target_rect.width() - draw_w) / 2.0
                         draw_y = target_rect.top() + (target_rect.height() - draw_h) / 2.0
                     else:
-                        img_ratio = qimg.width() / qimg.height()
-                        rect_ratio = target_rect.width() / target_rect.height()
-                        if img_ratio > rect_ratio:
-                            draw_w = target_rect.width()
-                            draw_h = draw_w / img_ratio
-                            draw_x = target_rect.left()
-                            draw_y = target_rect.top() + (target_rect.height() - draw_h) / 2.0
-                        else:
-                            draw_h = target_rect.height()
-                            draw_w = draw_h * img_ratio
-                            draw_x = target_rect.left() + (target_rect.width() - draw_w) / 2.0
-                            draw_y = target_rect.top()
+                        draw_w, draw_h = fit_size_within(
+                            float(qimg.width()), float(qimg.height()),
+                            target_rect.width(), target_rect.height())
+                        draw_x = target_rect.left() + (target_rect.width() - draw_w) / 2.0
+                        draw_y = target_rect.top() + (target_rect.height() - draw_h) / 2.0
 
                     # 画像は横帯（512行ずつ）に分けて描く。1枚の巨大画像を
                     # 丸ごと渡すと、ドライバによっては処理しきれずに
@@ -2399,7 +3150,13 @@ class MainWindow(QMainWindow):
             self.viewer.current_pdf_was_encrypted = False
             if allow_strip_encryption:
                 self.viewer._encryption_strip_approved = True
+            # 墨消しなど、保存後に Undo で復旧させてはいけない操作の履歴は
+            # ここで破棄する（破棄しないと保存→Undo→再保存で個人情報が
+            # 復旧してしまう）。それより後の操作の Undo は引き続き使える。
+            self.viewer.history.discard_irreversible_after_save()
             self.viewer.history.mark_saved()
+            # 保存で履歴が変わるため、ボタンの有効/無効をただちに反映させる。
+            self.update_window_title()
             self._add_recent_file(filepath)
 
             self.setWindowTitle(f"{APP_NAME} - {Path(filepath).name}")

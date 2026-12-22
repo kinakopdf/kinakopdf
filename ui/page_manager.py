@@ -64,7 +64,10 @@ from core import (
 from ui import rgb_tuple_to_qcolor
 from core.commands import (
     DeletePagesCommand,
+    DeskewPagesCommand,
     InsertPagesCommand,
+    MergeTwoPagesCommand,
+    PerspectiveCorrectPageCommand,
     ReorderPagesCommand,
     RotatePagesCommand,
 )
@@ -200,7 +203,7 @@ class BasePageListWidget(QListWidget):
 
 class MainPageListWidget(BasePageListWidget):
     reorderRequested = pyqtSignal(list, int)
-    pagesDropped = pyqtSignal(int, bytes)
+    pagesDropped = pyqtSignal(int, object)
     filesDropped = pyqtSignal(int, list)
 
     def __init__(self, doc_provider, annot_provider, parent=None):
@@ -669,6 +672,37 @@ class PageManager(QDockWidget):
         extract_buttons.addWidget(self.btn_extract)
         extract_buttons.addStretch(1)
         top_layout.addLayout(extract_buttons)
+
+        merge_buttons = QHBoxLayout()
+        self.btn_merge = QPushButton("🧩 2ページを1枚に結合")
+        self.btn_merge.setToolTip(
+            "選んだ2ページを、左右または上下に並べた1ページにくっつけます"
+            "（FAXで2枚に分かれて届いた書類用）。2ページ選んでいないときは、"
+            "開いているページと次のページが対象になります"
+        )
+        self.btn_merge.clicked.connect(self.merge_selected_pages)
+        merge_buttons.addWidget(self.btn_merge)
+        top_layout.addLayout(merge_buttons)
+
+        persp_buttons = QHBoxLayout()
+        self.btn_perspective = QPushButton("🔶 台形補正")
+        self.btn_perspective.setToolTip(
+            "開いているページ（または選んだ1ページ）の、台形に歪んだ書類部分を"
+            "四隅指定でまっすぐな長方形に直します。補正したページは画像になります"
+        )
+        self.btn_perspective.clicked.connect(self.perspective_correct_page)
+        persp_buttons.addWidget(self.btn_perspective)
+        top_layout.addLayout(persp_buttons)
+
+        deskew_buttons = QHBoxLayout()
+        self.btn_deskew = QPushButton("📐 傾き補正")
+        self.btn_deskew.setToolTip(
+            "選んだページ（選んでいないときは開いているページ）の傾きを"
+            "自動で検出して、まっすぐに戻します。文字データは残ります"
+        )
+        self.btn_deskew.clicked.connect(self.deskew_selected_pages)
+        deskew_buttons.addWidget(self.btn_deskew)
+        top_layout.addLayout(deskew_buttons)
 
         bottom_widget = QWidget()
         bottom_widget.setMinimumHeight(46)
@@ -1286,7 +1320,15 @@ class PageManager(QDockWidget):
         max_concurrent = max(2, min(4, self.thread_pool.maxThreadCount()))
 
         while active_tasks < max_concurrent and (self._pending_main_thumbs or self._pending_sub_thumbs):
-            if self._pending_main_thumbs and self.main.viewer.current_pdf:
+            # 文書が閉じられた後にタイマーが発火することがある（テストや
+            # ウィンドウ close 直後）。閉じた文書の真偽判定は ValueError を
+            # 吐くため、is_closed で明示的に弾く。
+            _main_doc = self.main.viewer.current_pdf
+            if (
+                self._pending_main_thumbs
+                and _main_doc is not None
+                and not _main_doc.is_closed
+            ):
                 idx = self._pick_priority_index(
                     self.list_widget,
                     self._pending_main_thumbs,
@@ -1299,7 +1341,7 @@ class PageManager(QDockWidget):
                     task = ThumbnailTask(
                         list_type="main",
                         page_idx=idx,
-                        doc=self.main.viewer.current_pdf,
+                        doc=_main_doc,
                         gen_id=self._main_generation_id,
                         ann_list=ann_list,
                         thumb_scale=self._current_render_scale(),
@@ -1310,7 +1352,12 @@ class PageManager(QDockWidget):
                     active_tasks += 1
                     continue
 
-            if self._pending_sub_thumbs and self.sub_pdf:
+            _sub_doc = self.sub_pdf
+            if (
+                self._pending_sub_thumbs
+                and _sub_doc is not None
+                and not _sub_doc.is_closed
+            ):
                 idx = self._pick_priority_index(
                     self.sub_list_widget,
                     self._pending_sub_thumbs,
@@ -1321,7 +1368,7 @@ class PageManager(QDockWidget):
                     task = ThumbnailTask(
                         list_type="sub",
                         page_idx=idx,
-                        doc=self.sub_pdf,
+                        doc=_sub_doc,
                         gen_id=self._sub_generation_id,
                         ann_list=[],
                         thumb_scale=self._current_render_scale(),
@@ -1352,11 +1399,21 @@ class PageManager(QDockWidget):
             # staying a placeholder forever.
             if list_type == "main":
                 self._in_flight_main_thumbs.discard(page_idx)
-                if self.main.viewer.current_pdf and 0 <= page_idx < self.list_widget.count():
+                _main_doc = self.main.viewer.current_pdf
+                if (
+                    _main_doc is not None
+                    and not _main_doc.is_closed
+                    and 0 <= page_idx < self.list_widget.count()
+                ):
                     self._pending_main_thumbs.add(page_idx)
             else:
                 self._in_flight_sub_thumbs.discard(page_idx)
-                if self.sub_pdf and 0 <= page_idx < self.sub_list_widget.count():
+                _sub_doc = self.sub_pdf
+                if (
+                    _sub_doc is not None
+                    and not _sub_doc.is_closed
+                    and 0 <= page_idx < self.sub_list_widget.count()
+                ):
                     self._pending_sub_thumbs.add(page_idx)
             self._trigger_thumb_queue()
             return
@@ -1366,14 +1423,24 @@ class PageManager(QDockWidget):
 
         if list_type == "main":
             self._in_flight_main_thumbs.discard(page_idx)
-            if self.main.viewer.current_pdf and page_idx < self.list_widget.count():
+            _main_doc = self.main.viewer.current_pdf
+            if (
+                _main_doc is not None
+                and not _main_doc.is_closed
+                and page_idx < self.list_widget.count()
+            ):
                 item = self.list_widget.item(page_idx)
                 if item is not None:
                     item.setText(label)
                     item.setIcon(icon)
         elif list_type == "sub":
             self._in_flight_sub_thumbs.discard(page_idx)
-            if self.sub_pdf and page_idx < self.sub_list_widget.count():
+            _sub_doc = self.sub_pdf
+            if (
+                _sub_doc is not None
+                and not _sub_doc.is_closed
+                and page_idx < self.sub_list_widget.count()
+            ):
                 item = self.sub_list_widget.item(page_idx)
                 if item is not None:
                     item.setText(str(page_idx + 1))
@@ -1569,6 +1636,8 @@ class PageManager(QDockWidget):
             return
 
         viewer = self.main.viewer
+
+        viewer.cancel_active_interaction()
         if not viewer.current_pdf:
             self.main.open_file_from_path(filepaths[0])
             if not viewer.current_pdf:
@@ -1662,6 +1731,203 @@ class PageManager(QDockWidget):
             else 0
         )
         self.on_pages_dropped(target_idx, extracted_doc)
+
+    def merge_selected_pages(self):
+        """2ページを1枚に結合する（FAXで2枚に分かれた書類用）。
+
+        ページ一覧で2ページ選んでいればその2ページ、選んでいなければ
+        開いているページと次のページを対象に、結合ダイアログを開く。
+        実行は MergeTwoPagesCommand で Undo 可能にする。
+        """
+        from PyQt6.QtWidgets import QDialog
+
+        from ui.merge_pages_dialog import MergePagesDialog
+
+        viewer = self.main.viewer
+        doc = viewer.current_pdf
+        if not doc or len(doc) < 2:
+            QMessageBox.information(
+                self, "🧩 2ページを1枚に結合",
+                "結合するには、2ページ以上のPDFを開いてください。")
+            return
+
+        viewer.cancel_active_interaction()
+        selected = self.list_widget.selectedItems()
+        rows = sorted(set(self.list_widget.row(item) for item in selected))
+        rows = [r for r in rows if 0 <= r < len(doc)]
+        if len(rows) == 2:
+            first_idx, second_idx = rows
+        elif viewer.current_page_idx + 1 < len(doc):
+            first_idx = viewer.current_page_idx
+            second_idx = first_idx + 1
+        else:
+            QMessageBox.information(
+                self, "🧩 2ページを1枚に結合",
+                "ページ一覧で、くっつけたい2ページを選んでください。\n"
+                "（Ctrlキーを押しながらクリックすると、2ページ選べます）")
+            return
+
+        try:
+            dialog = MergePagesDialog(
+                self, doc, first_idx, second_idx, viewer.page_annotations)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "🧩 2ページを1枚に結合",
+                f"プレビューの準備に失敗しました。\n{e}")
+            return
+
+        keep_originals = False
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            merged_doc = dialog.build_merged_doc()
+            keep_fn = getattr(dialog, "keep_originals", None)
+            keep_originals = bool(keep_fn()) if callable(keep_fn) else False
+        except Exception as e:
+            QMessageBox.critical(
+                self, "🧩 2ページを1枚に結合",
+                f"結合に失敗しました。\n{e}")
+            return
+        finally:
+            dialog.dispose()
+
+        cmd = MergeTwoPagesCommand(
+            doc, first_idx, second_idx, merged_doc,
+            viewer.page_annotations, viewer.current_page_idx,
+            take_ownership=True, keep_originals=keep_originals)
+        cmd.redo(viewer)
+        viewer.history.push(cmd)
+
+        if keep_originals:
+            self.main.statusBar().showMessage(
+                f"{first_idx + 1}ページ目と{second_idx + 1}ページ目を1枚に結合しました"
+                "（元のページは残しています）")
+        else:
+            self.main.statusBar().showMessage(
+                f"{first_idx + 1}ページ目と{second_idx + 1}ページ目を1枚に結合しました")
+
+    def perspective_correct_page(self):
+        """台形補正（ページ上の書類部分を四隅指定で長方形に直す）。
+
+        ページごとに四隅の調整が要るため対象は1ページだけにする。
+        ページ一覧で1ページだけ選んでいればそのページ、そうでなければ
+        開いているページを対象に、補正ダイアログを開く。
+        実行は PerspectiveCorrectPageCommand で Undo 可能にする。
+        補正後のページは画像になり、文字データは残らない。
+        """
+        from PyQt6.QtWidgets import QDialog
+
+        from ui.perspective_dialog import PerspectiveCorrectionDialog
+
+        viewer = self.main.viewer
+        doc = viewer.current_pdf
+        if not doc or len(doc) < 1:
+            QMessageBox.information(
+                self, "🔶 台形補正",
+                "補正するには、PDFを開いてください。")
+            return
+
+        viewer.cancel_active_interaction()
+        selected = self.list_widget.selectedItems()
+        rows = sorted(set(self.list_widget.row(item) for item in selected))
+        rows = [r for r in rows if 0 <= r < len(doc)]
+        page_idx = rows[0] if len(rows) == 1 else viewer.current_page_idx
+
+        try:
+            dialog = PerspectiveCorrectionDialog(
+                self, doc, page_idx, viewer.page_annotations)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "🔶 台形補正",
+                f"プレビューの準備に失敗しました。\n{e}")
+            return
+
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            corrected_doc = dialog.build_corrected_doc()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "🔶 台形補正",
+                f"補正に失敗しました。\n{e}")
+            return
+        finally:
+            dialog.dispose()
+
+        cmd = PerspectiveCorrectPageCommand(
+            doc, page_idx, corrected_doc,
+            viewer.page_annotations, viewer.current_page_idx,
+            take_ownership=True)
+        cmd.redo(viewer)
+        viewer.history.push(cmd)
+
+        self.main.statusBar().showMessage(
+            f"{page_idx + 1}ページ目を台形補正しました（画像ページになりました）")
+
+    def deskew_selected_pages(self):
+        """傾き補正（傾いたページを自動検出してまっすぐに戻す）。
+
+        ページ一覧で選んだページすべてが対象（複数選択可）。選んで
+        いないときは開いているページだけを対象にする。
+        ダイアログでページごとに検出角度を提示・調整し、実行は
+        DeskewPagesCommand で Undo 可能にする。補正しても文字データは
+        残り、注釈は補正結果に焼き込まれる（台形補正と同じ規約）。
+        """
+        from PyQt6.QtWidgets import QDialog
+
+        from ui.deskew_dialog import DeskewDialog
+
+        viewer = self.main.viewer
+        doc = viewer.current_pdf
+        if not doc or len(doc) < 1:
+            QMessageBox.information(
+                self, "📐 傾き補正",
+                "補正するには、PDFを開いてください。")
+            return
+
+        viewer.cancel_active_interaction()
+        selected = self.list_widget.selectedItems()
+        rows = sorted(set(self.list_widget.row(item) for item in selected))
+        rows = [r for r in rows if 0 <= r < len(doc)]
+        if not rows:
+            rows = [viewer.current_page_idx]
+
+        try:
+            dialog = DeskewDialog(
+                self, doc, rows, viewer.page_annotations)
+        except Exception as e:
+            QMessageBox.critical(
+                self, "📐 傾き補正",
+                f"傾きの検出に失敗しました。\n{e}")
+            return
+
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            if not dialog.correction_items():
+                QMessageBox.information(
+                    self, "📐 傾き補正",
+                    "補正するページがありませんでした。\n"
+                    "（角度が 0° のページは、まっすぐなので対象外です）")
+                return
+            indices, deskewed_doc = dialog.build_deskewed_doc()
+        except Exception as e:
+            QMessageBox.critical(
+                self, "📐 傾き補正",
+                f"補正に失敗しました。\n{e}")
+            return
+        finally:
+            dialog.dispose()
+
+        cmd = DeskewPagesCommand(
+            doc, indices, deskewed_doc,
+            viewer.page_annotations, viewer.current_page_idx,
+            take_ownership=True)
+        cmd.redo(viewer)
+        viewer.history.push(cmd)
+
+        self.main.statusBar().showMessage(
+            f"{len(indices)}ページの傾きを補正しました")
 
     def extract_selected_pages(self):
         """選択中のページだけを新しいPDFとして保存する（抽出）。

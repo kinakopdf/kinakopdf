@@ -3,6 +3,7 @@
 import copy
 import math
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -30,6 +31,7 @@ from core.geometry import (
     estimate_text_bbox_in_pdf,
     get_crop_outside_rects,
     get_effective_cropbox,
+    normalize_page_rotation,
     raw_pdf_to_view_point,
     raw_rect_to_view_rect,
 )
@@ -289,6 +291,60 @@ def _repair_stroked_text_widths(page, before_blocks):
             doc.update_stream(x, b"")
     except Exception:
         logger.debug("Stroked text width repair skipped", exc_info=True)
+
+
+# PDF の日付文字列（D:YYYYMMDDHHmmSS + 任意のタイムゾーン）。
+# embfile_info() が返す creationDate / modDate の形式。
+_PDF_DATE_RE = re.compile(r"^D:\d{14}(?:Z|[+-]\d{2}'\d{2}')?$")
+
+
+def embedded_file_stream_xrefs(doc):
+    """Type が /EmbeddedFile のストリームの xref をすべて返す。
+
+    embfile_add() には作成日・更新日を指定する引数がなく、追加した
+    添付ファイルの日付は追加時点になる。日付を書き戻すには対象の
+    EmbeddedFile ストリームの xref が要るため、追加前後の集合の差で
+    特定する。
+    """
+    found = set()
+    try:
+        for xref in range(1, doc.xref_length()):
+            try:
+                _kind, value = doc.xref_get_key(xref, "Type")
+            except Exception:
+                continue
+            if value == "/EmbeddedFile":
+                found.add(xref)
+    except Exception:
+        pass
+    return found
+
+
+def restore_embfile_dates(doc, stream_xref, info):
+    """EmbeddedFile ストリームの /Params に作成日・更新日を書き戻す。
+
+    embfile_info() が返した creationDate / modDate を、添付ファイル
+    本体（EmbeddedFile ストリーム辞書の /Params）の /CreationDate /
+    /ModDate に xref_set_key で書き戻す。日付は Filespec 辞書ではなく
+    EmbeddedFile ストリームの /Params に置かれる。
+    形式が PDF の日付文字列でないものは書き込まない。書き戻しに
+    失敗しても例外を上げない（日付が追加時点になるだけの従来の
+    挙動に戻る）。
+    """
+    if not stream_xref or not info:
+        return False
+    restored = False
+    for key, pdf_key in (("creationDate", "Params/CreationDate"),
+                         ("modDate", "Params/ModDate")):
+        value = info.get(key)
+        if not value or not _PDF_DATE_RE.match(str(value)):
+            continue
+        try:
+            doc.xref_set_key(stream_xref, pdf_key, "(%s)" % value)
+            restored = True
+        except Exception:
+            pass
+    return restored
 
 
 class PDFDocumentManager:
@@ -848,6 +904,125 @@ class PDFDocumentManager:
                 sub_doc.close()
 
     @classmethod
+    def build_merged_two_pages_doc(cls, doc, first_idx, second_idx,
+                                   orientation="horizontal",
+                                   trim_first=0.0, trim_second=0.0,
+                                   offset_second_x=0.0, offset_second_y=0.0):
+        """2ページを左右または上下に並べた、1ページだけの新しい文書を返す。
+
+        FAXで1枚の書類が2ページに分かれて届いた場合などに、2ページを
+        1枚にくっつけるための合成処理。画像化はせず、show_pdf_page で
+        元ページをそのまま貼るので、文字データや画質は保たれる。
+        呼び出し側が返り値の文書を所有する（元文書は変更しない）。
+
+        - orientation="horizontal": first を左、second を右に並べる。
+          orientation="vertical": first を上、second を下に並べる。
+        - trim_first / trim_second は各ページの「内側」から削る量（pt）。
+          左右なら first の右端と second の左端、上下なら first の下端と
+          second の上端を削る。はみ出し防止のため、各ページの内側の
+          辺の長さから 20pt を残す範囲に丸める。
+        - 回転付きページは remove_rotation() で回転を見た目どおり内容へ
+          焼き込んでから貼るため、表示どおりの向きで結合される。
+        - サイズの異なる2ページは、並べる方向と直交する軸で中央寄せする
+          （左右なら縦方向、上下なら横方向）。
+        - offset_second_x / offset_second_y は2枚目の位置の微調整（pt）。
+          左右並びで上下の段差を直す、上下並びで左右のずれを直す、といった
+          使い方を想定する。ずらした分はできあがりのページが広がって
+          受け止めるため、端が切れることはない（重ねる方向にずらした
+          場合は、その分ページが小さくなる）。
+        """
+        if orientation not in ("horizontal", "vertical"):
+            raise ValueError(f"orientation が不正です: {orientation!r}")
+        if first_idx == second_idx:
+            raise ValueError("結合する2ページに同じページが指定されています")
+        with FITZ_LOCK:
+            for idx in (first_idx, second_idx):
+                if not (0 <= idx < len(doc)):
+                    raise ValueError(f"ページ番号が範囲外です: {idx}")
+
+            # 回転・CropBox を正規化した作業用コピー（元文書は触らない）
+            work = fitz.open()
+            try:
+                work.insert_pdf(doc, from_page=first_idx, to_page=first_idx)
+                work.insert_pdf(doc, from_page=second_idx, to_page=second_idx)
+                pages = [work[0], work[1]]
+                for page in pages:
+                    normalize_page_rotation(page)
+
+                rects = [page.rect for page in pages]
+                crops = [page.cropbox for page in pages]
+                sizes = [(r.width, r.height) for r in rects]
+
+                def _clamp_trim(trim, length):
+                    return max(0.0, min(float(trim), max(0.0, length - 20.0)))
+
+                # 2枚目の位置の微調整（±500pt に丸める）
+                off_x = max(-500.0, min(500.0, float(offset_second_x or 0.0)))
+                off_y = max(-500.0, min(500.0, float(offset_second_y or 0.0)))
+
+                if orientation == "horizontal":
+                    trim_a = _clamp_trim(trim_first, sizes[0][0])
+                    trim_b = _clamp_trim(trim_second, sizes[1][0])
+                    kept = [sizes[0][0] - trim_a, sizes[1][0] - trim_b]
+                    base_h = max(sizes[0][1], sizes[1][1])
+                    # clip はメディアボックス座標（cropbox 基準）で指定する
+                    clips = [
+                        fitz.Rect(crops[0].x0, crops[0].y0,
+                                  crops[0].x1 - trim_a, crops[0].y1),
+                        fitz.Rect(crops[1].x0 + trim_b, crops[1].y0,
+                                  crops[1].x1, crops[1].y1),
+                    ]
+                    origins = [
+                        (0.0, (base_h - sizes[0][1]) / 2),
+                        (kept[0] + off_x, (base_h - sizes[1][1]) / 2 + off_y),
+                    ]
+                    dims = [(kept[0], sizes[0][1]), (kept[1], sizes[1][1])]
+                else:
+                    trim_a = _clamp_trim(trim_first, sizes[0][1])
+                    trim_b = _clamp_trim(trim_second, sizes[1][1])
+                    kept = [sizes[0][1] - trim_a, sizes[1][1] - trim_b]
+                    base_w = max(sizes[0][0], sizes[1][0])
+                    clips = [
+                        fitz.Rect(crops[0].x0, crops[0].y0,
+                                  crops[0].x1, crops[0].y1 - trim_a),
+                        fitz.Rect(crops[1].x0, crops[1].y0 + trim_b,
+                                  crops[1].x1, crops[1].y1),
+                    ]
+                    origins = [
+                        ((base_w - sizes[0][0]) / 2, 0.0),
+                        ((base_w - sizes[1][0]) / 2 + off_x, kept[0] + off_y),
+                    ]
+                    dims = [(sizes[0][0], kept[0]), (sizes[1][0], kept[1])]
+
+                # ずらし分も含めた全体の外接範囲を新しいページにする
+                min_x = min(o[0] for o in origins)
+                min_y = min(o[1] for o in origins)
+                max_x = max(o[0] + d[0] for o, d in zip(origins, dims))
+                max_y = max(o[1] + d[1] for o, d in zip(origins, dims))
+                new_w = max_x - min_x
+                new_h = max_y - min_y
+                targets = [
+                    fitz.Rect(ox - min_x, oy - min_y,
+                              ox - min_x + dw, oy - min_y + dh)
+                    for (ox, oy), (dw, dh) in zip(origins, dims)
+                ]
+
+                merged = fitz.open()
+                try:
+                    page = merged.new_page(width=new_w, height=new_h)
+                    for pos in (0, 1):
+                        page.show_pdf_page(
+                            targets[pos], work, pos,
+                            clip=clips[pos], keep_proportion=False,
+                        )
+                except Exception:
+                    merged.close()
+                    raise
+                return merged
+            finally:
+                work.close()
+
+    @classmethod
     def _verify_page_text_only_redaction(cls, page, page_idx, view_rects):
         page_bound = page.rect
         clipped_rects = [vr & page_bound for vr in view_rects if not (vr & page_bound).is_empty]
@@ -904,6 +1079,13 @@ class PDFDocumentManager:
 
     @staticmethod
     def _atomic_replace_preserving_acl(temp_path: str, target_path: str, backup_path: str) -> None:
+        # 保存先が読み取り専用属性だと Windows の ReplaceFileW が失敗するため、
+        # ユーザーが明示的に上書き保存を選んだ場合は属性を外してから置き換える。
+        if sys.platform == "win32" and os.path.exists(target_path):
+            try:
+                os.chmod(target_path, 0o666)
+            except Exception:
+                logger.debug("Failed to clear read-only attribute before save", exc_info=True)
         if sys.platform == "win32" and os.path.exists(target_path):
             try:
                 import ctypes
@@ -987,6 +1169,34 @@ class PDFDocumentManager:
                         work_doc.set_toc(toc)
                 except Exception:
                     logger.debug("Optional TOC copy skipped", exc_info=True)
+                # 添付ファイルは insert_pdf では引き継がれないため明示的に複製する。
+                # （Quick R1 指摘【5】：保存のたびに添付ファイルが消えていた。
+                # PyMuPDF 公式ドキュメントにも insert_pdf は Embedded Files を
+                # コピーしないと明記されている。）
+                # 復元対象は保存時点で source_doc に残っているものに限る。
+                # 墨消しで削除された添付は source_doc に無いため復活しない。
+                try:
+                    for _att_name in list(source_doc.embfile_names() or []):
+                        try:
+                            _att_data = source_doc.embfile_get(_att_name)
+                            _att_info = source_doc.embfile_info(_att_name) or {}
+                            _before = embedded_file_stream_xrefs(work_doc)
+                            work_doc.embfile_add(
+                                _att_name, _att_data,
+                                desc=_att_info.get("description") or None)
+                            # embfile_add には日付指定の引数がないため、
+                            # 元の作成日・更新日を低レベルで書き戻す
+                            # （Quick R1b 指摘【項目4】）。書き戻せない
+                            # 場合は追加時点の日付になる（従来の挙動）。
+                            _new = embedded_file_stream_xrefs(work_doc) - _before
+                            if len(_new) == 1:
+                                restore_embfile_dates(
+                                    work_doc, _new.pop(), _att_info)
+                        except Exception:
+                            logger.debug("Attachment copy skipped: %s",
+                                       _att_name, exc_info=True)
+                except Exception:
+                    logger.debug("Optional attachment copy skipped", exc_info=True)
                 cls.bake_annotations_to_doc(work_doc, page_annotations, verify=True)
 
                 try:
@@ -1000,6 +1210,33 @@ class PDFDocumentManager:
                     allowed_keys = ("title", "author", "subject", "keywords",
                                     "creator", "producer", "creationDate", "modDate")
                     clean_meta = {k: orig_meta[k] for k in allowed_keys if orig_meta.get(k)}
+                    # 個人情報を含む項目は、個人情報の部分だけ取り除く
+                    # （監査 U3：著者・件名の電話番号が残る問題）。
+                    # 値全体が個人情報なら項目ごと落とし、それ以外は
+                    # 個人情報でない部分（名前など）を残す。
+                    # 選ばれなかった注釈は残るが、メタデータは保存時の
+                    # 安全網としてここで掃除する。
+                    try:
+                        from core.accounting_tools import (
+                            _iter_pii_matches,
+                            _norm,
+                            _remove_normalized_match,
+                        )
+                        for k, v in list(clean_meta.items()):
+                            if k == "producer":
+                                continue
+                            cleaned = str(v)
+                            for _kind, matched, _note in _iter_pii_matches(_norm(cleaned)):
+                                cleaned = _remove_normalized_match(cleaned, matched)
+                            if cleaned != str(v):
+                                if cleaned.strip() == "":
+                                    logger.debug("PII metadata removed on save: %s", k)
+                                    del clean_meta[k]
+                                else:
+                                    logger.debug("PII in metadata removed on save: %s", k)
+                                    clean_meta[k] = cleaned
+                    except Exception:
+                        logger.debug("Optional PII metadata check skipped", exc_info=True)
                     work_doc.set_metadata(clean_meta)
                 except Exception:
                     logger.debug("Optional PDF operation skipped", exc_info=True)
