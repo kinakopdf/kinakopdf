@@ -511,7 +511,10 @@ class TestPhotoDialogSmoke(unittest.TestCase):
         # case-sensitive として確定させておく。確定させずに normcase
         # をモックすると、Path 同士の比較まで大文字小文字を無視する
         # ようになり、修正前のコードでも通ってしまう。
-        self.assertFalse(Path("/tmp/Doc/A") == Path("/tmp/Doc/a"))
+        # Windows では Path 自体が大文字小文字を区別しないため、
+        # この前提確認は POSIX だけにする。
+        if os.name != "nt":
+            self.assertFalse(Path("/tmp/Doc/A") == Path("/tmp/Doc/a"))
 
         dlg = PhotoToPdfDialog(open_document_path="/tmp/Doc/開いている.pdf")
         try:

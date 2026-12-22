@@ -9,6 +9,7 @@ import os
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 from PyQt6.QtCore import QMimeData, QPoint, QPointF, QSettings, Qt, QUrl
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
@@ -80,7 +81,10 @@ class TestBeta2Features(unittest.TestCase):
                 )
                 win.viewer.dropEvent(drop)
                 _process_events_for()
-                self.assertEqual(called, [td])
+                # QUrl.toLocalFile() は Windows では区切り文字を "/" に
+                # 正規化するため、tempfile の "\" 付きパスと文字列では
+                # 一致しない。Path 同士で比べる（区切り文字を吸収する）。
+                self.assertEqual([Path(p) for p in called], [Path(td)])
         finally:
             win.close()
 

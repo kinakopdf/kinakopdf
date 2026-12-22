@@ -410,7 +410,11 @@ class TestFolderLoadCallerHandling(unittest.TestCase):
             )
             win.viewer.dropEvent(drop)
             _process_events_for()
-            self.assertEqual(received, [td1, td2])
+            # QUrl.toLocalFile() は Windows では区切り文字を "/" に
+            # 正規化するため、tempfile の "\" 付きパスと文字列では
+            # 一致しない。Path 同士で比べる（区切り文字を吸収する）。
+            self.assertEqual(
+                [Path(p) for p in received], [Path(td1), Path(td2)])
 
 
 if __name__ == "__main__":
