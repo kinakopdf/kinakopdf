@@ -32,10 +32,9 @@ from PyQt6.QtWidgets import (
 )
 
 from core.receipt_split import (
-    analyze_document_iter,
+    analyze_document,
     build_receipt_pdf_bytes,
-    make_preview_image,
-    render_page_image_from_doc,
+    render_full_page_image,
 )
 
 PREVIEW_WIDTH = 660
@@ -55,12 +54,17 @@ class QuadEditorWidget(QWidget):
 
     def __init__(self, image, quads, parent=None):
         super().__init__(parent)
-        # QImage 自体は保持しない（全ページ分ため込むとメモリが膨らむ
-        # ため。監査 A-4）。表示は pixmap、ドラッグ範囲の丸めには
-        # 画像の寸法だけを使う。
-        self._image_w = image.width()
-        self._image_h = image.height()
-        self._pixmap = QPixmap.fromImage(image)
+        # 表示に必要な大きさの pixmap だけを持つ（元画像は保持しない）。
+        # 100ページ分のフル解像度画像を抱えたままにしないため
+        # （監査 U1a A-4）。座標計算に使う画像寸法は数値で保持する。
+        self._img_w = image.width()
+        self._img_h = image.height()
+        scale = PREVIEW_WIDTH / max(1, self._img_w)
+        self._scale = scale
+        self._pixmap = QPixmap.fromImage(image).scaled(
+            PREVIEW_WIDTH, max(10, int(self._img_h * scale)),
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation)
         self._orig_quads = [
             [(float(x), float(y)) for (x, y) in q] for q in quads]
         self.quads = [
@@ -71,10 +75,8 @@ class QuadEditorWidget(QWidget):
         self._drag = None  # ("move", idx, last_pt) / ("corner", idx, corner)
         self._add_start = None
         self._add_current = None
-        scale = PREVIEW_WIDTH / max(1, image.width())
-        self._scale = scale
         self.setFixedSize(
-            PREVIEW_WIDTH, max(10, int(image.height() * scale)))
+            PREVIEW_WIDTH, max(10, int(self._img_h * scale)))
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
@@ -155,8 +157,8 @@ class QuadEditorWidget(QWidget):
         kind, idx = self._drag[0], self._drag[1]
         if kind == "corner":
             ci = self._drag[2]
-            x = min(max(img_pt.x(), 0.0), float(self._image_w))
-            y = min(max(img_pt.y(), 0.0), float(self._image_h))
+            x = min(max(img_pt.x(), 0.0), float(self._img_w))
+            y = min(max(img_pt.y(), 0.0), float(self._img_h))
             self.quads[idx][ci] = (x, y)
         elif kind == "move":
             last = self._drag[2]
@@ -292,30 +294,9 @@ class ReceiptSplitDialog(QDialog):
 
     # ------------------------------------------------------------
     def _analyze(self):
-        # 1ページずつ解析し、ページ単位で処理する（監査 A-4）。
-        # フル解像度画像はここでは保持しない。表示には縮小プレビュー
-        # （幅 PREVIEW_WIDTH）だけを使い、フル解像度画像は保存時に
-        # 描き直す。検出した四隅はプレビュー座標に換算して保持し、
-        # 保存時に元の座標へ戻す。
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            for page_info in analyze_document_iter(self._doc):
-                preview, scale = make_preview_image(
-                    page_info["image"], PREVIEW_WIDTH)
-                preview_quads = [
-                    [(x * scale, y * scale) for (x, y) in quad]
-                    for quad in page_info["quads"]
-                ]
-                self._pages.append({
-                    "page_index": page_info["page_index"],
-                    "dpi": page_info["dpi"],
-                    "scale": scale,
-                    "quads": preview_quads,
-                    "preview": preview,
-                })
-                # フル解像度画像はここで破棄する（次のページへ進む前に
-                # 参照を切る）
-                del page_info
+            self._pages = analyze_document(self._doc)
         except Exception as e:
             QMessageBox.critical(self, "解析エラー", f"解析に失敗しました。\n{e}")
             self._pages = []
@@ -342,12 +323,13 @@ class ReceiptSplitDialog(QDialog):
             self._scroll_layout.insertWidget(
                 self._scroll_layout.count() - 1, controls_widget)
 
-            editor = QuadEditorWidget(page_info["preview"], page_info["quads"])
-            # プレビュー QImage はエディタが pixmap 化したので破棄する
-            # （QImage と pixmap の二重保持を避ける）
-            del page_info["preview"]
+            editor = QuadEditorWidget(page_info["image"], page_info["quads"])
             editor.changed.connect(self._refresh_counts)
             page_info["editor"] = editor
+            # プレビュー画像は編集部品が pixmap 化したので、ここで
+            # 手放す（ダイアログが開いている間、全ページ分の画像を
+            # 保持し続けないため。監査 U1a A-4）。
+            page_info["image"] = None
             add_btn.toggled.connect(editor.set_add_mode)
             del_btn.clicked.connect(editor.delete_selected)
             reset_btn.clicked.connect(editor.reset_quads)
@@ -422,29 +404,34 @@ class ReceiptSplitDialog(QDialog):
                     else page_info["quads"]
                 if not quads:
                     continue
-                # フル解像度画像は保存時に描き直す（解析時は保持しない）。
-                # 枠はプレビュー座標なので、元の座標へ戻して使う。
+                # フル解像度画像はこのページの保存時だけ描き直し、
+                # 使い終わったら破棄する（全ページ分を保持しない）。
+                # 四隅はプレビュー座標系なので、倍率で戻してから使う。
+                scale = page_info.get("preview_scale") or 1.0
                 try:
-                    image, _dpi = render_page_image_from_doc(
+                    full_image, full_dpi = render_full_page_image(
                         self._doc, page_info["page_index"])
                 except Exception as e:
-                    errors.append(
-                        f"ページ {page_info['page_index'] + 1}: {e}")
+                    for _quad in quads:
+                        seq += 1
+                        errors.append(
+                            f"{self._stem}_レシート{seq:03d}.pdf: {e}")
                     continue
-                scale = page_info["scale"]
-                for quad in quads:
-                    seq += 1
-                    name = f"{self._stem}_レシート{seq:03d}.pdf"
-                    try:
-                        full_quad = (
-                            [(x / scale, y / scale) for (x, y) in quad]
-                            if scale != 1.0 else quad)
-                        data = build_receipt_pdf_bytes(
-                            image, full_quad, page_info["dpi"])
-                        (Path(folder) / name).write_bytes(data)
-                        saved.append(name)
-                    except Exception as e:
-                        errors.append(f"{name}: {e}")
+                try:
+                    for quad in quads:
+                        seq += 1
+                        name = f"{self._stem}_レシート{seq:03d}.pdf"
+                        full_quad = [(x / scale, y / scale)
+                                     for (x, y) in quad]
+                        try:
+                            data = build_receipt_pdf_bytes(
+                                full_image, full_quad, full_dpi)
+                            (Path(folder) / name).write_bytes(data)
+                            saved.append(name)
+                        except Exception as e:
+                            errors.append(f"{name}: {e}")
+                finally:
+                    del full_image
         finally:
             QApplication.restoreOverrideCursor()
         if errors:

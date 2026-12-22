@@ -41,6 +41,10 @@ from core.photo_to_pdf import (
 # 検出用に縮小する際の長辺ピクセル数。A3 いっぱいのレシートでも
 # 1枚が十分な大きさで残る水準。
 DETECT_MAX_DIM = 1100
+# 解析結果としてダイアログへ返すプレビュー画像の長辺ピクセル数。
+# 表示幅は 660px なのでこれで十分に読める。フル解像度画像は
+# 解析結果に保持せず、保存時にページ単位で描き直す（監査 U1a A-4）。
+PREVIEW_MAX_DIM = 880
 # 書類とみなす最小面積（ページ面積に対する割合）と最大面積。
 MIN_AREA_FRAC = 0.004
 MAX_AREA_FRAC = 0.60
@@ -638,6 +642,55 @@ def render_page_image(page):
     return image, dpi
 
 
+def render_full_page_image(doc, page_index):
+    """文書の指定ページをフル解像度で画像化する。戻り値: (QImage, dpi)。
+
+    保存時にページ単位で呼び、使い終わったら呼び出し側で破棄する
+    こと（analyze_document の結果にはフル解像度画像を保持しない）。
+    回転のあるページは作業用コピー上で正規化してから描画する
+    （doc 自体は変更しない）。analyze_document と同じ描画条件の
+    ため、同じページは同じ大きさ・向きの画像になる。
+    """
+    if not (0 <= int(page_index) < len(doc)):
+        raise ValueError(f"ページ番号が範囲外です: {page_index}")
+    work = fitz.open()
+    try:
+        with FITZ_LOCK:
+            work.insert_pdf(doc, from_page=int(page_index),
+                            to_page=int(page_index))
+            normalize_page_rotation(work[0])
+        return render_page_image(work[0])
+    finally:
+        work.close()
+
+
+def _preview_image(image):
+    """表示用のプレビュー画像を作る。戻り値: (preview, scale)。
+
+    scale はプレビュー／フル解像度の倍率（縦横共通）。四隅の座標は
+    この倍率でフル解像度座標と行き来できる。プレビューが既に
+    上限以下の場合は元の画像をそのまま返し、scale は 1.0。
+    """
+    w, h = image.width(), image.height()
+    longest = max(w, h)
+    if longest <= PREVIEW_MAX_DIM:
+        return image, 1.0
+    scale = PREVIEW_MAX_DIM / float(longest)
+    preview = image.scaled(
+        max(1, int(round(w * scale))), max(1, int(round(h * scale))),
+        Qt.AspectRatioMode.KeepAspectRatio,
+        Qt.TransformationMode.SmoothTransformation)
+    actual = preview.width() / float(w) if w else 1.0
+    return preview, actual
+
+
+def _scale_quads(quads, scale):
+    """四隅のリストの座標を scale 倍する。"""
+    if scale == 1.0:
+        return [[(float(x), float(y)) for (x, y) in q] for q in quads]
+    return [[(x * scale, y * scale) for (x, y) in q] for q in quads]
+
+
 def build_receipt_pdf_bytes(image: QImage, quad, dpi: float,
                             jpeg_quality: int = 92) -> bytes:
     """四隅で切り抜いて傾きを直した、レシート1枚分の PDF バイト列。
@@ -659,19 +712,23 @@ def build_receipt_pdf_bytes(image: QImage, quad, dpi: float,
         doc.close()
 
 
-def analyze_document_iter(doc):
-    """文書を1ページずつ解析し、ページごとの dict を順に返す（ジェネレータ）。
+def analyze_document(doc):
+    """文書の全ページを解析する。
 
-    戻り値の dict: {"page_index", "image", "dpi", "quads"}。
+    戻り値: ページごとの dict のリスト。
+    {"page_index", "image", "dpi", "quads", "preview_scale"}
+    - "image" は表示用のプレビュー画像（長辺 PREVIEW_MAX_DIM 以下）。
+      フル解像度画像は保持しない（監査 U1a A-4：A4・1ページ15.5MB
+      を全ページ分保持すると 100ページで約1.55GBになるため）。
+      解析はページ単位で進め、フル解像度画像はそのページの
+      処理が終わるたびに破棄する。
+    - "quads" はプレビュー画像の座標系。四隅をフル解像度座標に
+      戻すには "preview_scale" で割る（保存時に使う）。
+    - "dpi" はフル解像度で描画したときの DPI（保存時の描画と共通）。
     回転（/Rotate）のあるページは作業用コピー上で正規化してから
     解析する（doc 自体は変更しない）。
-
-    以前の analyze_document は全ページ分のフル解像度 QImage を
-    リストにため込んで返していたため、100ページで約1.5GBになった
-    （監査 A-4）。このジェネレータは1ページずつ渡すので、呼び出し側は
-    ページ単位で処理・破棄できる。ダイアログは表示用の縮小プレビュー
-    だけを保持し、フル解像度画像は保存時に描き直す。
     """
+    results = []
     work = fitz.open()
     try:
         with FITZ_LOCK:
@@ -681,54 +738,19 @@ def analyze_document_iter(doc):
             with FITZ_LOCK:
                 normalize_page_rotation(page)
             image, dpi = render_page_image(page)
-            quads = detect_receipt_quads(image)
-            yield {
-                "page_index": idx,
-                "image": image,
-                "dpi": dpi,
-                "quads": quads,
-            }
+            try:
+                quads = detect_receipt_quads(image)
+                preview, scale = _preview_image(image)
+                results.append({
+                    "page_index": idx,
+                    "image": preview,
+                    "dpi": dpi,
+                    "quads": _scale_quads(quads, scale),
+                    "preview_scale": scale,
+                })
+            finally:
+                # フル解像度画像はここで破棄する（プレビューのみ残す）
+                del image
+        return results
     finally:
         work.close()
-
-
-def render_page_image_from_doc(doc, page_index):
-    """文書の1ページだけを画像化する（保存時の描き直し用）。
-
-    analyze_document_iter と同じ手順（作業用コピーへ1ページだけ移し、
-    回転を正規化してから描画）で (QImage, dpi) を返す。ダイアログが
-    全ページのフル解像度画像を保持し続けなくて済むようにする。
-    """
-    if not (0 <= page_index < len(doc)):
-        raise ValueError(f"ページ番号が範囲外です: {page_index}")
-    work = fitz.open()
-    try:
-        with FITZ_LOCK:
-            work.insert_pdf(doc, from_page=page_index, to_page=page_index)
-            page = work.load_page(0)
-            normalize_page_rotation(page)
-            return render_page_image(page)
-    finally:
-        work.close()
-
-
-def make_preview_image(image, max_width):
-    """表示用の縮小プレビューを作る。
-
-    戻り値: (preview_image, scale)。scale は
-    preview 座標 → 元画像座標への倍率（元座標 ＝ preview 座標 / scale）。
-    幅が max_width 以下の場合はそのまま返す（scale=1.0）。
-    """
-    if image is None or image.isNull():
-        raise ValueError("画像がありません。")
-    w, h = image.width(), image.height()
-    if w <= 0 or h <= 0:
-        raise ValueError("画像のサイズが取得できませんでした。")
-    if w <= max_width:
-        return image, 1.0
-    scale = max_width / float(w)
-    preview = image.scaled(
-        max_width, max(1, int(round(h * scale))),
-        Qt.AspectRatioMode.IgnoreAspectRatio,
-        Qt.TransformationMode.SmoothTransformation)
-    return preview, scale

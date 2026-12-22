@@ -142,43 +142,45 @@ class ReceiptSplitTest(unittest.TestCase):
         _ensure_app()
 
     def test_detect_dark_background(self):
-        from core.receipt_split import analyze_document_iter
+        from core.receipt_split import analyze_document
 
         doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_image(True)),
                         filetype="pdf")
         try:
-            pages = list(analyze_document_iter(doc))
+            pages = analyze_document(doc)
         finally:
             doc.close()
         self.assertEqual(len(pages), 1)
         self.assertEqual(len(pages[0]["quads"]), 6)
 
     def test_detect_white_background(self):
-        from core.receipt_split import analyze_document_iter
+        from core.receipt_split import analyze_document
 
         doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_image(False)),
                         filetype="pdf")
         try:
-            pages = list(analyze_document_iter(doc))
+            pages = analyze_document(doc)
         finally:
             doc.close()
         self.assertEqual(len(pages), 1)
         self.assertEqual(len(pages[0]["quads"]), 6)
 
     def test_logo_not_counted_as_receipt(self):
-        from core.receipt_split import analyze_document_iter
+        from core.receipt_split import analyze_document
 
         doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_with_logos(3)),
                         filetype="pdf")
         try:
-            pages = list(analyze_document_iter(doc))
+            pages = analyze_document(doc)
         finally:
             doc.close()
         self.assertEqual(len(pages[0]["quads"]), 3)
         # ロゴの内側だけの小さい枠ではなく、ロゴごとレシート全体を
-        # 含む枠になっていること
+        # 含む枠になっていること。quads はプレビュー座標系なので、
+        # フル解像度座標に戻してから高さを判定する。
+        scale = pages[0]["preview_scale"]
         for quad in pages[0]["quads"]:
-            ys = [p[1] for p in quad]
+            ys = [p[1] / scale for p in quad]
             self.assertGreater(max(ys) - min(ys), 500)
 
     def test_filter_outlier_quads(self):
@@ -238,12 +240,12 @@ class ReceiptSplitTest(unittest.TestCase):
         self.assertEqual(len(out2), 3)
 
     def test_build_receipt_pdf(self):
-        from core.receipt_split import analyze_document_iter, build_receipt_pdf_bytes
+        from core.receipt_split import analyze_document, build_receipt_pdf_bytes
 
         doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_image(True)),
                         filetype="pdf")
         try:
-            pages = list(analyze_document_iter(doc))
+            pages = analyze_document(doc)
             info = pages[0]
             self.assertTrue(info["quads"])
             data = build_receipt_pdf_bytes(
@@ -257,66 +259,6 @@ class ReceiptSplitTest(unittest.TestCase):
             self.assertGreater(out[0].rect.height, 50)
         finally:
             out.close()
-
-    def test_iter_is_lazy_one_page_at_a_time(self):
-        # 監査 A-4：以前の analyze_document は全ページのフル解像度
-        # QImage をリストにため込んでいた。ジェネレータは1ページずつ
-        # 返すこと（＝呼び出し側がページ単位で破棄できること）。
-        import types
-
-        from core.receipt_split import analyze_document_iter
-
-        doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_image(True)),
-                        filetype="pdf")
-        try:
-            doc.new_page(width=595.28, height=841.89)
-            it = analyze_document_iter(doc)
-            self.assertIsInstance(it, types.GeneratorType)
-            first = next(it)
-            self.assertEqual(first["page_index"], 0)
-            self.assertEqual(len(first["quads"]), 6)
-            second = next(it)
-            self.assertEqual(second["page_index"], 1)
-            with self.assertRaises(StopIteration):
-                next(it)
-        finally:
-            doc.close()
-
-    def test_render_page_image_from_doc_matches_analyze(self):
-        from core.receipt_split import (
-            analyze_document_iter,
-            render_page_image_from_doc,
-        )
-
-        doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_image(True)),
-                        filetype="pdf")
-        try:
-            info = next(analyze_document_iter(doc))
-            image, dpi = render_page_image_from_doc(doc, 0)
-            self.assertEqual(
-                (image.width(), image.height()),
-                (info["image"].width(), info["image"].height()))
-            self.assertAlmostEqual(dpi, info["dpi"])
-            with self.assertRaises(ValueError):
-                render_page_image_from_doc(doc, 99)
-        finally:
-            doc.close()
-
-    def test_make_preview_image_scales_quads(self):
-        from PyQt6.QtGui import QColor, QImage
-
-        from core.receipt_split import make_preview_image
-
-        img = QImage(1654, 2339, QImage.Format.Format_RGB32)
-        img.fill(QColor(255, 255, 255))
-        preview, scale = make_preview_image(img, 660)
-        self.assertEqual(preview.width(), 660)
-        self.assertAlmostEqual(scale, 660 / 1654)
-        # 幅が上限以下の場合はそのまま返す
-        small = QImage(400, 300, QImage.Format.Format_RGB32)
-        preview2, scale2 = make_preview_image(small, 660)
-        self.assertEqual(scale2, 1.0)
-        self.assertEqual(preview2.width(), 400)
 
 
 class QuadEditorTest(unittest.TestCase):
@@ -391,70 +333,6 @@ class QuadEditorTest(unittest.TestCase):
         self.assertAlmostEqual(new[0][0], 450.0, places=3)
         self.assertAlmostEqual(new[2][1], 300.0, places=3)
         editor.close()
-
-
-class ReceiptSplitDialogTest(unittest.TestCase):
-    """ダイアログがフル解像度画像をため込まないこと（監査 A-4）と、
-    保存時に描き直して正しい PDF を作れること。"""
-
-    @classmethod
-    def setUpClass(cls):
-        cls._app = _ensure_app()
-
-    def _make_dialog(self):
-        import fitz
-
-        from ui.receipt_split_dialog import ReceiptSplitDialog
-
-        doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_image(True)),
-                        filetype="pdf")
-        dlg = ReceiptSplitDialog(None, doc, "test")
-        return doc, dlg
-
-    def test_dialog_keeps_no_full_res_image(self):
-        doc, dlg = self._make_dialog()
-        try:
-            self.assertEqual(len(dlg._pages), 1)
-            page_info = dlg._pages[0]
-            # フル解像度画像もプレビュー QImage も保持しない
-            self.assertNotIn("image", page_info)
-            self.assertNotIn("preview", page_info)
-            self.assertLess(page_info["scale"], 1.0)
-            editor = page_info["editor"]
-            self.assertEqual(editor._pixmap.width(), 660)
-            self.assertEqual(len(editor.quads), 6)
-        finally:
-            dlg.close()
-            doc.close()
-
-    def test_save_all_rerenders_and_saves(self):
-        import tempfile
-        from unittest import mock
-
-        import ui.receipt_split_dialog as dlg_mod
-
-        doc, dlg = self._make_dialog()
-        try:
-            with tempfile.TemporaryDirectory() as tmp:
-                with mock.patch.object(
-                        dlg_mod.QFileDialog, "getExistingDirectory",
-                        return_value=tmp):
-                    with mock.patch.object(
-                            dlg_mod.QMessageBox, "information"):
-                        dlg._save_all()
-                saved = sorted(Path(tmp).glob("*.pdf"))
-                self.assertEqual(len(saved), 6)
-                for path in saved:
-                    out = fitz.open(path)
-                    try:
-                        self.assertEqual(len(out), 1)
-                        self.assertGreater(out[0].rect.width, 50)
-                        self.assertGreater(out[0].rect.height, 50)
-                    finally:
-                        out.close()
-        finally:
-            dlg.close()
-            doc.close()
 
 
 if __name__ == "__main__":

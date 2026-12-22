@@ -31,15 +31,10 @@ import math
 
 import fitz
 
-from core.geometry import FITZ_LOCK, normalize_page_rotation
+from core.geometry import FITZ_LOCK, MAX_RENDER_PIXELS, normalize_page_rotation
 
 # 画像検出で描画する横幅（px）。小さいほど速く、大きいほど精密。
 _IMAGE_TARGET_WIDTH = 640
-# 画像検出で描画する高さの上限（px）。幅だけの制限では縦長ページで
-# 高さが無制限に伸び、10×3600pt で 640×230400px（約147MB）、
-# 10×14400pt で 640×921600px（約590MB）の pixmap になっていた
-# （監査 A-1）。幅・高さとも 640px に収める。
-_IMAGE_TARGET_HEIGHT = 640
 # 画像検出の探索範囲（度）と刻み。
 _IMAGE_SEARCH_RANGE = 5.0
 _IMAGE_COARSE_STEP = 0.25
@@ -120,12 +115,29 @@ def _otsu_threshold(samples, step=7):
 
 
 def _ink_points(page):
-    """ページを低解像度グレースケールで描画し、インク画素の (x, y) を返す。"""
+    """ページを低解像度グレースケールで描画し、インク画素の (x, y) を返す。
+
+    横幅は 640px を目安にするが、縦長ページでは高さが際限なく
+    伸びて巨大な pixmap になる（監査 U1a A-1：10×3600pt で
+    640×230400＝147.5MB）。そのため総画素数が既存の汎用上限
+    MAX_RENDER_PIXELS を超えないよう、必要なら倍率をさらに
+    下げる。幅・高さの比率は保つので、傾き検出の精度は
+    縮小分だけ粗くなるが、投影プロファイル法は間引き済みの
+    インク画素（最大6万点）で動くため実用上の影響は小さい。
+    """
     rect = page.rect
     if rect.width <= 0 or rect.height <= 0:
         return []
-    zoom = min(_IMAGE_TARGET_WIDTH / rect.width,
-               _IMAGE_TARGET_HEIGHT / rect.height)
+    zoom = _IMAGE_TARGET_WIDTH / rect.width
+    # pixmap の寸法は切り上げの整数になるため、浮動小数点の見積もり
+    # だけでは上限をわずかに超えることがある。整数寸法で確認し、
+    # 超える場合は倍率を下げ直す（数回で収まる）。
+    for _ in range(4):
+        est_w = math.ceil(rect.width * zoom)
+        est_h = math.ceil(rect.height * zoom)
+        if est_w * est_h <= MAX_RENDER_PIXELS:
+            break
+        zoom *= math.sqrt(MAX_RENDER_PIXELS / (est_w * est_h))
     with FITZ_LOCK:
         pix = page.get_pixmap(
             matrix=fitz.Matrix(zoom, zoom),

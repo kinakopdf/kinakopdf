@@ -38,6 +38,12 @@ def normalize_page_rotation(page):
     ずれの2倍）だけ内容を平行移動して補正する。ずれ量と方向は
     回転角ごとに実測で確認した（2026-11-24、MIWA の実ファイルと
     合成ファイルで検証）。回転がなければ何もしない。
+
+    平行移動ステップに失敗した場合は RuntimeError を送出する
+    （黙って握りつぶさない。監査 U1a A-5：失敗を無言で無視すると
+    文字の位置が 100pt ほどずれたままのページが誤出力される）。
+    呼び出し側5か所はすべて例外を拾って画面にエラーを出すため、
+    ここで送出すれば誤出力にはならない。
     """
     if not page.rotation:
         return
@@ -67,16 +73,12 @@ def normalize_page_rotation(page):
 
                 cmd = (_format_g((1, 0, 0, 1, tx, ty)) + " cm ").encode("utf8")
                 TOOLS._insert_contents(page, cmd, False)
-            except Exception as exc:
-                # 以前は except: pass で無言で握りつぶっていたため、
-                # 挿入に失敗しても正常復帰し、文字位置が 100pt ずれた
-                # ままのページが無言で出力されていた（監査 A-5）。
-                # ここで失敗したら必ず伝える。呼び出し側5か所はすべて
-                # 例外をユーザーへ表示する経路につなげている。
+            except Exception as e:
                 raise RuntimeError(
-                    "ページの回転補正（内容の平行移動）に失敗しました。"
-                    "このまま続けると文字の位置がずれるため、処理を中止します。"
-                ) from exc
+                    "回転の正規化で内容の平行移動に失敗しました。"
+                    "このページは正しい位置に直せていないため、"
+                    "処理を中断します。"
+                ) from e
 
 RGBTuple = Tuple[float, float, float]
 PointTuple = Tuple[float, float]

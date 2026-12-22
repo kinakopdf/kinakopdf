@@ -12,6 +12,7 @@
 """
 import math
 from collections import deque
+from typing import Optional
 
 import fitz
 from PyQt6.QtCore import QBuffer, QIODevice, QPointF, Qt
@@ -30,13 +31,15 @@ A4_PORTRAIT_PT = (595.28, 841.89)
 DEFAULT_PAGE_MARGIN_PT = 36.0
 DETECT_MAX_DIM = 480
 
-# 写真1枚あたりの上限（ピクセル数）。MAX_RENDER_PIXELS と同じ
-# 24,000,000px（RGB32 で約96MB）。Qt 既定の 256MB 上限に頼らず、
-# アプリとして明示する（監査 A-3：7000×7000px＝展開196MB の画像が
-# 読めてしまっていた）。QImageReader.size() で読む前に確認する。
+# 写真1枚あたりの上限。既存の汎用上限 MAX_RENDER_PIXELS と同じ
+# 2400万画素（RGB32 で約96MB）。これを超える画像は読み込まない。
+# 以前はサイズ確認なしで読み込んでおり、Qt 既定の 256MB 上限だけが
+# 暗黙の防波堤になっていた（監査 U1a A-3：7000×7000 の PNG は
+# 展開 196MB で読み込めてしまう）。
 MAX_PHOTO_PIXELS = MAX_RENDER_PIXELS
-# 写真PDF化ダイアログで保持する合計の上限（ピクセル数）と枚数上限。
-# 1枚ずつは上限内でも、複数枚の蓄積でメモリが膨らむのを防ぐ。
+# ダイアログで保持する写真の合計上限（画素数）と枚数上限。1枚あたりの
+# 上限だけでは複数枚で蓄積するため、合計も枚数も抑える（監査 U1a A-3）。
+# 合計は 1億画素、枚数は 50枚まで。
 MAX_PHOTO_TOTAL_PIXELS = 100_000_000
 MAX_PHOTO_ITEMS = 50
 
@@ -45,29 +48,39 @@ MAX_PHOTO_ITEMS = 50
 # 画像の読み込み・変換
 # ============================================================
 
-def load_photo_image(path) -> QImage:
+def load_photo_image(path, max_pixels: Optional[int] = None) -> QImage:
     """写真ファイルを QImage で読み込む。EXIF の向きも反映する。
 
-    読めない場合や、画像が大きすぎる場合（MAX_PHOTO_PIXELS 超）は
-    ValueError。サイズは QImageReader.size() で読む前に確認し、
-    解凍爆弾のようにファイルは小さいが展開すると巨大な画像を
-    読み込まない（監査 A-3）。
+    読めない場合や、画像が大きすぎる場合は ValueError。
+    読み込む前に QImageReader.size() で画素数を確認し、
+    上限（既定で MAX_PHOTO_PIXELS 相当の 2400万画素）を
+    超える画像は読み込まずに断る。サイズが取れない形式では
+    読み込んでから画素数を確認する。max_pixels を省略した場合は
+    呼び出し時にモジュール定数を読む（テストで定数を差し替えても
+    効くようにするため、既定値は定義時ではなく呼び出し時に決める）。
     """
+    if max_pixels is None:
+        max_pixels = MAX_PHOTO_PIXELS
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
     size = reader.size()
     if size.isValid() and size.width() > 0 and size.height() > 0:
-        if size.width() * size.height() > MAX_PHOTO_PIXELS:
+        pixels = size.width() * size.height()
+        if max_pixels > 0 and pixels > max_pixels:
             raise ValueError(
-                f"画像が大きすぎます（{size.width()}×{size.height()}px）。"
-                f"{MAX_PHOTO_PIXELS:,}ピクセル以下の画像を使ってください: {path}")
+                f"画像が大きすぎます: {path} "
+                f"（{size.width()}×{size.height()}＝{pixels:,}画素、"
+                f"上限 {max_pixels:,}画素）")
     image = reader.read()
     if image.isNull():
         raise ValueError(f"画像を読み込めませんでした: {path}")
-    if image.width() * image.height() > MAX_PHOTO_PIXELS:
-        raise ValueError(
-            f"画像が大きすぎます（{image.width()}×{image.height()}px）。"
-            f"{MAX_PHOTO_PIXELS:,}ピクセル以下の画像を使ってください: {path}")
+    if max_pixels > 0:
+        pixels = image.width() * image.height()
+        if pixels > max_pixels:
+            raise ValueError(
+                f"画像が大きすぎます: {path} "
+                f"（{image.width()}×{image.height()}＝{pixels:,}画素、"
+                f"上限 {max_pixels:,}画素）")
     return image
 
 
@@ -425,19 +438,29 @@ PAGE_RENDER_MAX_DIM = 3600
 
 def page_render_dpi(width_pt: float, height_pt: float,
                     target_dpi: float = PAGE_RENDER_DPI,
-                    max_dim: int = PAGE_RENDER_MAX_DIM) -> float:
+                    max_dim: int = PAGE_RENDER_MAX_DIM,
+                    max_pixels: int = MAX_RENDER_PIXELS) -> float:
     """ページサイズ（pt）に対して使うレンダリング DPI を返す。
 
-    target_dpi を基準に、長辺が max_dim ピクセルを超えないよう下げる。
-    下限は 1dpi まで下げる。以前の下限 36dpi は、長辺 7200pt 超の
-    ページで上限を無効化していた（監査 A-2：14400×14400pt で dpi 36
-    に強制され 7200×7200px＝約207MB の QImage になっていた）。
+    target_dpi を基準に、長辺が max_dim ピクセルを超えないよう
+    下げる。さらに総画素数が max_pixels（既存の汎用上限
+    MAX_RENDER_PIXELS）を超えないよう下げる。以前は 36dpi の
+    下限があり、長辺 7200pt 超のページで長辺上限が無効化されて
+    いた（監査 U1a A-2：14400×14400pt で 7200×7200＝5180万画素）。
+    下限は設けない（上限を満たす dpi が 36 未満になる場合は
+    上限を優先する）。長辺上限が効くため、描画サイズは
+    max_dim×max_dim 以下に収まる。
     """
-    longest_pt = max(float(width_pt), float(height_pt))
+    width_pt = float(width_pt)
+    height_pt = float(height_pt)
+    longest_pt = max(width_pt, height_pt)
     if longest_pt <= 0:
         return float(target_dpi)
     dpi = min(float(target_dpi), max_dim * 72.0 / longest_pt)
-    return max(1.0, dpi)
+    if max_pixels > 0 and width_pt > 0 and height_pt > 0:
+        dpi_by_pixels = 72.0 * math.sqrt(max_pixels / (width_pt * height_pt))
+        dpi = min(dpi, dpi_by_pixels)
+    return max(dpi, 1e-6)
 
 
 def _segments_cross(a, b, c, d) -> bool:
