@@ -115,6 +115,25 @@ class TestFolderScanHardening(unittest.TestCase):
         self.assertEqual(paths, [])
         self.assertEqual(excluded, [])
 
+    def test_huge_folder_enumeration_is_not_quadratic(self):
+        """3万件のフォルダの列挙が二乗オーダーにならないこと。
+        重複除去をリストの線形探索で行っていた旧実装では約25秒かかった
+        （2万件で約11秒）。集合で判定する現行実装では約5秒。"""
+        from core.pdf_loader import find_pdf_files_in_folder
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(30000):
+                fd = os.open(
+                    os.path.join(tmp, f"doc{i:05d}.pdf"),
+                    os.O_CREAT | os.O_WRONLY,
+                )
+                os.close(fd)
+            start = time.time()
+            paths, excluded = find_pdf_files_in_folder(tmp)
+            elapsed = time.time() - start
+            self.assertEqual(len(paths), 30000)
+            self.assertLess(elapsed, 15)
+
 
 class TestFolderLoadLimits(unittest.TestCase):
     def _make_folder(self, tmp, specs):
@@ -296,6 +315,80 @@ class TestFolderLoadCallerHandling(unittest.TestCase):
             win._load_folder_as_book("/tmp")
         mock_box.warning.assert_not_called()
         mock_box.critical.assert_not_called()
+
+    def test_cancel_button_aborts_real_load_and_opens_nothing(self):
+        """実ダイアログ＋実ローダーの統合: キャンセルで読み込みが中断し、
+        文書が開かれないこと。ボタンのクリックは cancel() スロットと
+        等価のため、2回目の setValue で cancel() を呼んで再現する。"""
+        from PyQt6.QtWidgets import QProgressDialog
+
+        win = self._make_window()
+
+        class _CancelDialog(QProgressDialog):
+            calls = 0
+
+            def setValue(self, value):
+                super().setValue(value)
+                _CancelDialog.calls += 1
+                if _CancelDialog.calls == 2:
+                    self.cancel()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("a.pdf", "b.pdf", "c.pdf"):
+                _write_pdf(os.path.join(tmp, name), 1)
+            _CancelDialog.calls = 0
+            with mock.patch(
+                "ui.main_window.QProgressDialog", _CancelDialog
+            ), mock.patch("ui.main_window.QMessageBox") as mock_box:
+                win._load_folder_as_book(tmp)
+            self.assertEqual(_CancelDialog.calls, 2)
+            self.assertIsNone(win.viewer.current_pdf)
+            # 警告も選択ダイアログも出ていない（読み込み完了に至っていない）
+            mock_box.warning.assert_not_called()
+            mock_box.critical.assert_not_called()
+            mock_box.assert_not_called()
+
+    def test_slow_load_cancel_is_processed(self):
+        """遅い読み込み中にキャンセルが処理されること。実ダイアログ＋実
+        ローダー＋実 impl で、タイマーによる cancel() が読み込み中に
+        届き、読み込みが中断して文書が開かれないこと。モーダルの
+        QProgressDialog は setValue() のたびにイベントを処理するため、
+        同期読み込み中でも表示タイマーとキャンセルボタンが動く。
+        読みを遅くしてあるため、タイミングは機械の速さに依存しない。"""
+        from pathlib import Path as _Path
+
+        from PyQt6.QtCore import QTimer
+        from PyQt6.QtWidgets import QProgressDialog
+
+        win = self._make_window()
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in range(20):
+                _write_pdf(os.path.join(tmp, f"doc{i:02d}.pdf"), 1)
+            real_read = _Path.read_bytes
+
+            def _slow_read(self):
+                time.sleep(0.05)
+                return real_read(self)
+
+            fired = []
+
+            def _cancel():
+                fired.append(True)
+                for widget in QApplication.topLevelWidgets():
+                    if isinstance(widget, QProgressDialog):
+                        widget.cancel()
+
+            QTimer.singleShot(300, _cancel)
+            with mock.patch.object(
+                _Path, "read_bytes", _slow_read
+            ), mock.patch("ui.main_window.QMessageBox") as mock_box:
+                win._load_folder_as_book(tmp)
+            self.assertEqual(fired, [True])
+            self.assertIsNone(win.viewer.current_pdf)
+            # 警告も選択ダイアログも出ていない（読み込み完了に至っていない）
+            mock_box.warning.assert_not_called()
+            mock_box.critical.assert_not_called()
+            mock_box.assert_not_called()
 
     def test_multi_folder_drop_emits_all_folders(self):
         win = self._make_window()

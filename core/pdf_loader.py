@@ -16,6 +16,9 @@ def natural_sort_key(text: str):
 # 上限なしのままでは、巨大なフォルダの読み込みが UI を長時間固まらせたり
 # メモリを食い潰したりする。件数・合計サイズは読み込み前に検査し、
 # 1ファイルのサイズと総ページ数は読み込み中に検査する。
+# 注意: 合計 500MB は入力全体の上限で、ピークメモリの上限ではない。
+# 各ファイルは read_bytes() で全体をメモリに読んでから開くため、ピークは
+# 1ファイル分（上限 100MB）に結合中の文書分を加えた程度になる。
 MAX_FOLDER_FILES = 200
 MAX_FOLDER_FILE_BYTES = 100 * 1024 * 1024  # 1ファイル 100MB
 MAX_FOLDER_TOTAL_BYTES = 500 * 1024 * 1024  # 合計 500MB
@@ -64,6 +67,7 @@ def find_pdf_files_in_folder(folder_path: str) -> Tuple[List[str], List[Tuple[st
             f"フォルダを開けませんでした: {folder_path} ({exc})"
         ) from exc
     pdf_files: List[str] = []
+    seen: set = set()
     excluded: List[Tuple[str, str]] = []
     for f in entries:
         try:
@@ -83,9 +87,12 @@ def find_pdf_files_in_folder(folder_path: str) -> Tuple[List[str], List[Tuple[st
             # 途中で消えた・読めないエントリは黙って飛ばす。
             continue
         # フォルダ内を指すリンクは実ファイルと同じ解決パスになるため、
-        # 同じファイルを二重に結合しないよう重複を除く。
-        if str(target) not in pdf_files:
-            pdf_files.append(str(target))
+        # 同じファイルを二重に結合しないよう重複を除く。巨大フォルダで
+        # リストの線形探索が二乗オーダーにならないよう集合で判定する。
+        target_str = str(target)
+        if target_str not in seen:
+            seen.add(target_str)
+            pdf_files.append(target_str)
     pdf_files.sort(key=natural_sort_key)
     return pdf_files, excluded
 
