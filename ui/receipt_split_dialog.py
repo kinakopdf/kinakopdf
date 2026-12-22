@@ -42,6 +42,19 @@ ORANGE = QColor(230, 81, 0)
 SELECTED_COLOR = QColor(21, 101, 192)
 
 
+def _receipt_output_name(stem: str, seq: int) -> str:
+    """レシート1件分の出力ファイル名。
+
+    呼び出し元（main_window）は stem に開いている文書のファイル名
+    から拡張子を除いたものを渡す。出力名は stem の後ろに
+    「_レシートNNN」を付けたものになるため、開いている文書自身の
+    ファイル名（stem + ".pdf"）と一致することはない（監査 R2 A-6
+    の裏取り）。保存前の同名チェックと保存時のファイル名は、
+    この関数で一本化してある（書式のずれで別名にならないように）。
+    """
+    return f"{stem}_レシート{seq:03d}.pdf"
+
+
 class QuadEditorWidget(QWidget):
     """ページ画像の上に検出枠を表示し、マウスで修正できる部品。
 
@@ -378,7 +391,7 @@ class ReceiptSplitDialog(QDialog):
                 else page_info["quads"]
             for _quad in quads:
                 seq += 1
-                names.append(f"{self._stem}_レシート{seq:03d}.pdf")
+                names.append(_receipt_output_name(self._stem, seq))
         existing = [n for n in names if (Path(folder) / n).exists()]
         if existing:
             answer = QMessageBox.question(
@@ -420,7 +433,7 @@ class ReceiptSplitDialog(QDialog):
                 try:
                     for quad in quads:
                         seq += 1
-                        name = f"{self._stem}_レシート{seq:03d}.pdf"
+                        name = _receipt_output_name(self._stem, seq)
                         full_quad = [(x / scale, y / scale)
                                      for (x, y) in quad]
                         try:

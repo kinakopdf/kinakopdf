@@ -260,6 +260,60 @@ class ReceiptSplitTest(unittest.TestCase):
         finally:
             out.close()
 
+    def test_analyze_returns_preview_only(self):
+        """監査 R2 裏取り A-4：analyze_document はプレビューのみ保持する。
+
+        フル解像度（1654×2339）のシートでも、返される画像は長辺
+        880px 以下のプレビューで、preview_scale でフル解像度座標に
+        戻せること。ページ単位でフル解像度画像を破棄する設計の確認。
+        """
+        from core.receipt_split import PREVIEW_MAX_DIM, analyze_document
+
+        doc = fitz.open(stream=sheet_pdf_bytes(make_sheet_image(True)),
+                        filetype="pdf")
+        try:
+            pages = analyze_document(doc)
+        finally:
+            doc.close()
+        self.assertEqual(len(pages), 1)
+        info = pages[0]
+        self.assertLessEqual(
+            max(info["image"].width(), info["image"].height()),
+            PREVIEW_MAX_DIM)
+        self.assertLess(info["preview_scale"], 1.0)
+        self.assertTrue(info["quads"])
+
+
+class ReceiptOutputNameTest(unittest.TestCase):
+    """監査 R2 A-6：出力ファイル名が開いている文書と一致しないこと。
+
+    呼び出し元は stem に開いている文書のファイル名から拡張子を
+    除いたものを渡し、出力名は stem + "_レシートNNN.pdf" になる。
+    stem の後ろに接尾辞が付くため、開いている文書自身のファイル名
+    （stem + ".pdf"）と一致することは設計上ない。保存処理の経路は
+    _save_all の1つだけで、単一ファイル保存や結合保存の別経路は
+    ない（ui/receipt_split_dialog.py に write_bytes は1か所のみ）。
+    """
+
+    def test_output_name_never_equals_source_name(self):
+        from ui.receipt_split_dialog import _receipt_output_name
+
+        stems = ["スキャン", "foo", "document", "a.b",
+                 "foo_レシート001", "レシート001", "x" * 50]
+        for stem in stems:
+            source_name = f"{stem}.pdf"
+            for seq in (1, 2, 10, 999):
+                name = _receipt_output_name(stem, seq)
+                self.assertNotEqual(name, source_name)
+                self.assertTrue(name.startswith(stem + "_レシート"))
+                self.assertTrue(name.endswith(".pdf"))
+
+    def test_output_names_unique_per_seq(self):
+        from ui.receipt_split_dialog import _receipt_output_name
+
+        names = [_receipt_output_name("foo", seq) for seq in range(1, 6)]
+        self.assertEqual(len(set(names)), len(names))
+
 
 class QuadEditorTest(unittest.TestCase):
     @classmethod

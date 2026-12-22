@@ -114,6 +114,21 @@ def _otsu_threshold(samples, step=7):
     return thr
 
 
+def _zoom_within_pixel_limit(width_pt, height_pt):
+    """整数寸法（切り上げ）の積が MAX_RENDER_PIXELS 以下になる倍率を返す。
+
+    幅・高さの目標画素数を先に決めてから倍率を出す。切り上げを
+    考慮した決め方のため、極端な縦横比でも上限を保証する。
+    目標画素数の積は上限以下（target_h は上限 // target_w）で、
+    倍率は目標画素数／pt 以下になるため、切り上げ後の寸法は
+    目標画素数以下に収まる。
+    """
+    target_w = max(1, int(math.floor(
+        math.sqrt(MAX_RENDER_PIXELS * width_pt / height_pt))))
+    target_h = max(1, MAX_RENDER_PIXELS // target_w)
+    return min(target_w / width_pt, target_h / height_pt)
+
+
 def _ink_points(page):
     """ページを低解像度グレースケールで描画し、インク画素の (x, y) を返す。
 
@@ -124,6 +139,9 @@ def _ink_points(page):
     下げる。幅・高さの比率は保つので、傾き検出の精度は
     縮小分だけ粗くなるが、投影プロファイル法は間引き済みの
     インク画素（最大6万点）で動くため実用上の影響は小さい。
+    極端な縦横比では4回の下げ直しで収束しないことがあるため、
+    収束しなかった場合は整数寸法から直接倍率を計算し直し、
+    上限以下になることを保証する（監査 R2 A-1）。
     """
     rect = page.rect
     if rect.width <= 0 or rect.height <= 0:
@@ -138,6 +156,15 @@ def _ink_points(page):
         if est_w * est_h <= MAX_RENDER_PIXELS:
             break
         zoom *= math.sqrt(MAX_RENDER_PIXELS / (est_w * est_h))
+    # 極端な縦横比では切り上げの分だけ収束が遅れ、4回では上限内に
+    # 収まらないことがある（監査 R2 A-1：1:100000 で 24,194,400画素）。
+    # その場合は整数寸法から直接倍率を計算し直し、上限以下になる
+    # ことを保証する。通常のページでは上のループで収まるため、
+    # ここは通らない。
+    est_w = math.ceil(rect.width * zoom)
+    est_h = math.ceil(rect.height * zoom)
+    if est_w * est_h > MAX_RENDER_PIXELS:
+        zoom = min(zoom, _zoom_within_pixel_limit(rect.width, rect.height))
     with FITZ_LOCK:
         pix = page.get_pixmap(
             matrix=fitz.Matrix(zoom, zoom),

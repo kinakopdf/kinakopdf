@@ -436,6 +436,20 @@ PAGE_RENDER_DPI = 200.0
 PAGE_RENDER_MAX_DIM = 3600
 
 
+def _dpi_within_pixel_limit(width_pt: float, height_pt: float,
+                            max_pixels: int) -> float:
+    """切り上げ後の画素数の積が max_pixels 以下になる dpi を直接計算する。
+
+    縦横比を保ちつつ幅の目標画素数を先に決める。切り上げを
+    見込んだ決め方のため、整数画素に丸めても上限以下になる
+    ことを保証する（浮動小数点誤差の分だけ小さめにする）。
+    """
+    target_w = max(math.floor(math.sqrt(max_pixels * width_pt / height_pt)), 1)
+    target_h = max(max_pixels // target_w, 1)
+    dpi = min(target_w * 72.0 / width_pt, target_h * 72.0 / height_pt)
+    return dpi * (1.0 - 1e-9)
+
+
 def page_render_dpi(width_pt: float, height_pt: float,
                     target_dpi: float = PAGE_RENDER_DPI,
                     max_dim: int = PAGE_RENDER_MAX_DIM,
@@ -460,6 +474,18 @@ def page_render_dpi(width_pt: float, height_pt: float,
     if max_pixels > 0 and width_pt > 0 and height_pt > 0:
         dpi_by_pixels = 72.0 * math.sqrt(max_pixels / (width_pt * height_pt))
         dpi = min(dpi, dpi_by_pixels)
+        # dpi から整数画素への丸めで上限をわずかに超えることがある
+        # ため（4000×4000pt で実測 4899×4899＝24,000,201画素）、
+        # 切り上げ寸法で確認し、超える場合は下げ直す。4回で
+        # 収まらなければ直接計算で上限を保証する。
+        for _ in range(4):
+            pw = math.ceil(width_pt * dpi / 72.0)
+            ph = math.ceil(height_pt * dpi / 72.0)
+            if pw * ph <= max_pixels:
+                break
+            dpi *= math.sqrt(max_pixels / (pw * ph))
+        else:
+            dpi = _dpi_within_pixel_limit(width_pt, height_pt, max_pixels)
     return max(dpi, 1e-6)
 
 

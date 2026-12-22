@@ -179,6 +179,62 @@ class TestEnsureEngineConfirmation(_NdlStubsMixin, unittest.TestCase):
         # 1件目の取得は始まってしまったが、2件目以降には進まない
         self.assertEqual(len(self.fake_dl.download_calls), 1)
 
+    def test_base_dir_failure_raises_confirmation_required(self):
+        """監査 R2 B-2：_ndl_base_dir() が分からない場合は止める。
+
+        missing_model_info() が例外を送出するため、_ensure_engine
+        の外側の except が発火して ModelDownloadConfirmationRequired
+        (None) になる。ダウンロードは発生しない。
+        """
+        from unittest import mock
+
+        with mock.patch.object(
+                ndl_ocr, "_ndl_base_dir",
+                side_effect=RuntimeError("base dir boom")):
+            with self.assertRaises(
+                    ndl_ocr.ModelDownloadConfirmationRequired) as ctx:
+                ndl_ocr._ensure_engine(download_confirmed=False)
+        self.assertIsNone(ctx.exception.info)
+        self.assertEqual(ctx.exception.missing, [])
+        self.assertEqual(self.fake_dl.download_calls, [])
+
+    def test_cache_dir_failure_raises_confirmation_required(self):
+        """監査 R2 B-2：model_cache_dir() の失敗でも外側 except が発火する。
+
+        Quick の「外側の except は実質的に発火しない」は、握りつぶ
+        される2経路（import 失敗・_ndl_base_dir 失敗）について正しい
+        が、キャッシュ判定の失敗は以前からここで止められていた。
+        """
+        from unittest import mock
+
+        with mock.patch.object(
+                self.fake_dl, "model_cache_dir",
+                side_effect=RuntimeError("cache dir boom")):
+            with self.assertRaises(
+                    ndl_ocr.ModelDownloadConfirmationRequired) as ctx:
+                ndl_ocr._ensure_engine(download_confirmed=False)
+        self.assertIsNone(ctx.exception.info)
+        self.assertEqual(self.fake_dl.download_calls, [])
+
+    def test_import_failure_raises_runtime_error_without_download(self):
+        """監査 R2 B-2：model_download が読めない場合の裏取り。
+
+        missing_model_info() は None を返す（ライブラリ自体がなけれ
+        ばダウンロードは発生しない）が、_ensure_engine は後続の
+        _load_engine_sync で RuntimeError になり、確認なしのダウン
+        ロードは起きない。Quick の「実害には至らない」が正しいこと
+        の証拠。ModelDownloadConfirmationRequired にはならない
+        （外側 except はこの経路では発火しない）。
+        """
+        from unittest import mock
+
+        with mock.patch.dict(sys.modules, {"model_download": None}):
+            self.assertIsNone(ndl_ocr.missing_model_info())
+            with self.assertRaises(RuntimeError) as ctx:
+                ndl_ocr._ensure_engine(download_confirmed=False)
+        self.assertIn("NDLOCR-Lite", str(ctx.exception))
+        self.assertEqual(self.fake_dl.download_calls, [])
+
 
 class TestConfirmDialog(unittest.TestCase):
     """確認ダイアログ（ui/ocr_model_confirm）の判定と fail-closed。"""

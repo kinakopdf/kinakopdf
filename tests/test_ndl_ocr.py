@@ -229,6 +229,23 @@ class TestMissingModelInfo(unittest.TestCase):
         sys.modules.pop("model_download", None)
         self.assertIsNone(ndl_ocr.missing_model_info())
 
+    def test_base_dir_failure_raises(self):
+        """監査 R2 B-2：model_download は読めたのに基準フォルダが
+        分からない場合は、None（不足なし）ではなく例外にする。
+
+        ライブラリがある以上はダウンロードが起きうるため、不足の
+        有無が分からないまま進ませない（fail-closed）。呼び出し側の
+        _ensure_engine は ModelDownloadConfirmationRequired(None)
+        にし、confirm_model_download は False を返す。
+        """
+        from unittest import mock
+
+        with mock.patch.object(
+                ndl_ocr, "_ndl_base_dir",
+                side_effect=RuntimeError("base dir boom")):
+            with self.assertRaises(RuntimeError):
+                ndl_ocr.missing_model_info()
+
 
 class TestEngineLoadCancel(unittest.TestCase):
     """エンジン準備（モデル取得・読み込み）中の中止ができること（監査 B-2）。

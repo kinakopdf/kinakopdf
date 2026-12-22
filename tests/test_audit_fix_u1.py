@@ -137,6 +137,75 @@ class TestDeskewInkPointsCap(unittest.TestCase):
         self.assertIsNotNone(angle)
         self.assertAlmostEqual(angle, 3.0, delta=1.0)
 
+    def test_extreme_ratio_1_to_100_pixmap_within_limit(self):
+        # 監査 R2 A-1：修正前は 490×48982＝24,001,180画素で上限超過
+        from core.deskew import _ink_points
+        from core.geometry import MAX_RENDER_PIXELS
+
+        doc = _make_tilted_lines_page(10.0, 1000.0)
+        try:
+            _pts, seen = self._spy_pixmap(doc[0], _ink_points)
+        finally:
+            doc.close()
+        self.assertLessEqual(seen["w"] * seen["h"], MAX_RENDER_PIXELS)
+
+    def test_extreme_ratio_1_to_1000_pixmap_within_limit(self):
+        # 監査 R2 A-1：修正前は 155×154859＝24,003,145画素で上限超過
+        from core.deskew import _ink_points
+        from core.geometry import MAX_RENDER_PIXELS
+
+        doc = _make_tilted_lines_page(10.0, 10000.0)
+        try:
+            _pts, seen = self._spy_pixmap(doc[0], _ink_points)
+        finally:
+            doc.close()
+        self.assertLessEqual(seen["w"] * seen["h"], MAX_RENDER_PIXELS)
+
+    def test_extreme_ratio_1_to_100000_pixmap_within_limit(self):
+        # 監査 R2 A-1：修正前は 16×1512150＝24,194,400画素で上限超過
+        from core.deskew import _ink_points
+        from core.geometry import MAX_RENDER_PIXELS
+
+        doc = _make_tilted_lines_page(10.0, 1000000.0)
+        try:
+            _pts, seen = self._spy_pixmap(doc[0], _ink_points)
+        finally:
+            doc.close()
+        self.assertLessEqual(seen["w"] * seen["h"], MAX_RENDER_PIXELS)
+
+    def test_extreme_ratio_1_to_1000_skew_still_detected(self):
+        # 極端な縦横比でも傾き検出が働くこと（フォールバックで
+        # 縮小しすぎて検出不能になっていないこと）
+        from core.deskew import detect_skew_from_image
+
+        doc = _make_tilted_lines_page(10.0, 10000.0)
+        try:
+            angle = detect_skew_from_image(doc[0])
+        finally:
+            doc.close()
+        self.assertIsNotNone(angle)
+        self.assertAlmostEqual(angle, 3.0, delta=1.0)
+
+
+class TestZoomWithinPixelLimit(unittest.TestCase):
+    """A-1 フォールバック：_zoom_within_pixel_limit が上限を保証する。
+
+    fitz を使わない純粋な数値検証。縦横比と寸法を幅広く振っても、
+    切り上げ後の画素数の積が MAX_RENDER_PIXELS 以下になること。
+    """
+
+    def test_guarantees_limit_across_ratios(self):
+        from core.deskew import _zoom_within_pixel_limit
+        from core.geometry import MAX_RENDER_PIXELS
+
+        for w in (0.5, 1.0, 10.0, 100.0, 595.0, 10000.0):
+            for h in (0.5, 1.0, 10.0, 100.0, 1000.0, 10000.0,
+                      100000.0, 1000000.0, 10000000.0):
+                zoom = _zoom_within_pixel_limit(w, h)
+                self.assertGreater(zoom, 0.0)
+                pixels = (math.ceil(w * zoom) * math.ceil(h * zoom))
+                self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
+
 
 class TestPageRenderDpi(unittest.TestCase):
     """A-2: 36dpi 下限が長辺上限・総画素数上限を無効化しない。"""
@@ -159,10 +228,14 @@ class TestPageRenderDpi(unittest.TestCase):
 
         # 長辺上限を緩めても、総画素数上限が効く
         dpi = page_render_dpi(4000.0, 4000.0, max_dim=100000)
-        self.assertAlmostEqual(
-            dpi, 72.0 * math.sqrt(MAX_RENDER_PIXELS / (4000.0 * 4000.0)))
-        pixels = (4000.0 * dpi / 72.0) ** 2
-        self.assertLessEqual(pixels, MAX_RENDER_PIXELS + 1.0)
+        analytic = 72.0 * math.sqrt(MAX_RENDER_PIXELS / (4000.0 * 4000.0))
+        # 整数画素への丸め分だけ解析値よりわずかに小さくてよい
+        self.assertLessEqual(dpi, analytic)
+        self.assertGreater(dpi, analytic * 0.999)
+        # 切り上げ後の整数画素数で上限以下になること（修正前は
+        # 実測 4899×4899＝24,000,201画素とわずかに超過していた）
+        pixels = math.ceil(4000.0 * dpi / 72.0) ** 2
+        self.assertLessEqual(pixels, MAX_RENDER_PIXELS)
 
     def test_a4_unchanged(self):
         from core.photo_to_pdf import page_render_dpi

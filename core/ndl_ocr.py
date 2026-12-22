@@ -160,16 +160,25 @@ def missing_model_info() -> Optional[Dict[str, Any]]:
     ダウンロード自体は行わない（確認ダイアログの表示用）。
     同梱・キャッシュの有無とハッシュは、NDLOCR-Lite の
     model_download.get_model_path と同じ基準で調べる。
-    ndlocr-lite が入っていない場合は None（ダウンロードは発生しない）。
+
+    model_download が読み込めない場合（NDLOCR-Lite 自体が入って
+    いない場合）は None を返す。ライブラリがなければダウンロード
+    自体が発生しないため、呼び出し側は後続のエンジン読み込みで
+    エラーになる（確認ダイアログは出さない）。
+    逆に model_download が読めたのに基準フォルダ（_ndl_base_dir）
+    が分からない場合は例外を送出する。ライブラリがある以上は
+    ダウンロードが起きうるため、不足の有無が分からないまま
+    「不足なし」として進ませない（fail-closed。呼び出し側の
+    _ensure_engine / confirm_model_download が止める）。
+    監査 R2 B-2：以前は _ndl_base_dir() の失敗も握りつぶして
+    None を返していたため、_ensure_engine の外側の except
+    （分からない場合は止める）が実質発火しなかった。
     """
     try:
         from model_download import MODELS, model_cache_dir
     except Exception:
         return None
-    try:
-        base = _ndl_base_dir()
-    except Exception:
-        return None
+    base = _ndl_base_dir()
     bundled_dir = base / "model"
     cache_dir = model_cache_dir()
     missing: List[str] = []
@@ -328,6 +337,12 @@ def _ensure_engine(
             except Exception:
                 # 不足の有無が分からないまま進むと、確認なしで約151MBの
                 # ダウンロードが始まるおそれがある。分からない場合は止める。
+                # missing_model_info() は、model_download 自体が読めない
+                # 場合だけ None を返す（ライブラリがなければダウンロード
+                # 自体が発生せず、後続のエンジン読み込みがエラーになる）。
+                # 基準フォルダやキャッシュの判定に失敗した場合は例外に
+                # なるので、ここで ModelDownloadConfirmationRequired
+                # として止められる（監査 R2 B-2）。
                 raise ModelDownloadConfirmationRequired(None)
             if missing is not None and not download_confirmed:
                 raise ModelDownloadConfirmationRequired(missing)
