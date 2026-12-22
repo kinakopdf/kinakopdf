@@ -86,5 +86,118 @@ class TestFullwidthMetadataAnnotation(unittest.TestCase):
         self.assertIsNone(page.first_annot)
 
 
+def _image_warnings(doc, selections):
+    """墨消し範囲と重なる画像のあるページ番号を返す（遅延 import）。
+
+    このヘルパー自体が修正対象のため、モジュール先頭ではなく
+    ここで import する（修正前のコミットでは存在しない）。
+    """
+    from core.accounting_tools import pii_redact_image_warnings
+    return pii_redact_image_warnings(doc, selections)
+
+
+def _make_doc_with_lines(lines, pages=1):
+    doc = fitz.open()
+    for _ in range(pages):
+        page = doc.new_page(width=595, height=842)
+        y = 80
+        for line in lines:
+            page.insert_text((72, y), line, fontsize=12, fontname="japan")
+            y += 22
+    return doc
+
+
+def _full_white_pixmap(w, h):
+    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, w, h))
+    pix.clear_with(255)
+    return pix
+
+
+class TestFullwidthMetadataAnnotation(unittest.TestCase):
+    def test_fullwidth_author_is_redacted(self):
+        """著者が全角の電話番号だけの場合、除去されて空になること。"""
+        doc = _make_doc_with_lines(["本文には何もありません"])
+        doc.set_metadata({"author": "０３-１２３４-５６７８"})
+        cands = find_pii_candidates(doc)
+        meta = [c for c in cands if c.get("source") == "metadata"]
+        self.assertEqual([c["text"] for c in meta], ["03-1234-5678"])
+        res = apply_pii_redactions(doc, meta)
+        self.assertGreaterEqual(res.get("metadata_cleaned", 0), 1)
+        author = doc.metadata.get("author", "")
+        self.assertNotIn("０３", author)
+        self.assertNotIn("03", author)
+
+    def test_fullwidth_author_partial_keeps_other_text(self):
+        """著者の一部が全角の電話番号の場合、他の文字は全角のまま残ること。"""
+        doc = _make_doc_with_lines(["本文には何もありません"])
+        doc.set_metadata({"author": "山田　０３-１２３４-５６７８"})
+        cands = find_pii_candidates(doc)
+        meta = [c for c in cands if c.get("source") == "metadata"]
+        res = apply_pii_redactions(doc, meta)
+        self.assertGreaterEqual(res.get("metadata_cleaned", 0), 1)
+        # 名前と全角スペースは生のまま残り、電話番号だけ消えること。
+        self.assertEqual(doc.metadata.get("author", ""), "山田　")
+
+    def test_fullwidth_annotation_is_deleted(self):
+        """注釈の内容が全角の電話番号の場合、注釈が削除されること。"""
+        doc = _make_doc_with_lines(["本文には何もありません"])
+        page = doc[0]
+        page.add_text_annot(fitz.Point(72, 100), "電話 ０３-１２３４-５６７８")
+        cands = find_pii_candidates(doc)
+        annots = [c for c in cands if c.get("source") == "annotation"]
+        self.assertEqual([c["text"] for c in annots], ["03-1234-5678"])
+        res = apply_pii_redactions(doc, annots)
+        self.assertGreaterEqual(res.get("annotations_deleted", 0), 1)
+        self.assertIsNone(page.first_annot)
+
+
+class TestFullPageScanImageWarning(unittest.TestCase):
+    def _scan_page_doc(self):
+        """全面スキャン画像＋OCR文字層（電話番号）の1ページ文書。"""
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_image(fitz.Rect(0, 0, 595, 842),
+                          pixmap=_full_white_pixmap(595, 842))
+        page.insert_text((72, 100), "電話番号 03-1234-5678",
+                         fontsize=12, fontname="japan")
+        return doc
+
+    def test_fullpage_image_page_is_warned(self):
+        """全面画像のページで電話番号を墨消しすると、警告対象になること。"""
+        doc = self._scan_page_doc()
+        cands = find_pii_candidates(doc)
+        phone = [c for c in cands if c["kind"] == "phone"]
+        self.assertEqual(len(phone), 1)
+        self.assertEqual(_image_warnings(doc, phone), [1])
+
+    def test_fullpage_image_is_removed_by_redaction(self):
+        """警告の根拠：全面画像は墨消しで丸ごと消えること。"""
+        doc = self._scan_page_doc()
+        cands = find_pii_candidates(doc)
+        phone = [c for c in cands if c["kind"] == "phone"]
+        apply_pii_redactions(doc, phone)
+        self.assertEqual(len(doc[0].get_images()), 0)
+
+    def test_image_not_overlapped_is_not_warned(self):
+        """墨消し範囲と重ならない画像があるページは警告対象外のこと。"""
+        doc = fitz.open()
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 100), "電話番号 03-1234-5678",
+                         fontsize=12, fontname="japan")
+        # ページ下部の小さな画像（電話番号の矩形と重ならない）
+        page.insert_image(fitz.Rect(72, 700, 272, 780),
+                          pixmap=_full_white_pixmap(200, 80))
+        cands = find_pii_candidates(doc)
+        phone = [c for c in cands if c["kind"] == "phone"]
+        self.assertEqual(_image_warnings(doc, phone), [])
+
+    def test_page_without_image_is_not_warned(self):
+        """画像のないページは警告対象外のこと。"""
+        doc = _make_doc_with_lines(["電話番号 03-1234-5678"])
+        cands = find_pii_candidates(doc)
+        phone = [c for c in cands if c["kind"] == "phone"]
+        self.assertEqual(_image_warnings(doc, phone), [])
+
+
 if __name__ == "__main__":
     unittest.main()

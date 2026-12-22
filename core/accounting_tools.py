@@ -897,6 +897,48 @@ def find_pii_candidates(doc) -> list:
     return candidates
 
 
+def pii_redact_image_warnings(doc, selections) -> list:
+    """墨消しする矩形と重なる画像があるページ番号（1始まり）のリストを返す。
+
+    apply_pii_redactions は PDF_REDACT_IMAGE_REMOVE で墨消しするため、
+    矩形に少しでも重なる画像は丸ごと消える。全面スキャン画像のページでは
+    ページの内容がほぼ白紙になる。墨消し前の警告表示に使う。
+    注釈の削除は画像に触れないため対象外。
+    """
+    by_page = {}
+    for sel in selections:
+        if sel.get("source", "page") != "page":
+            continue
+        page_no = int(sel.get("page", 0))
+        rects = sel.get("rects") or []
+        if not (1 <= page_no <= len(doc)) or not rects:
+            continue
+        by_page.setdefault(page_no, []).extend(rects)
+    pages = set()
+    for page_no, rects in by_page.items():
+        try:
+            page = doc[page_no - 1]
+            image_rects = []
+            for img in page.get_images(full=True):
+                try:
+                    image_rects.extend(page.get_image_rects(img[0]))
+                except Exception:
+                    continue
+        except Exception:
+            continue
+        for r in rects:
+            try:
+                redact_rect = fitz.Rect(r)
+            except Exception:
+                continue
+            if redact_rect.is_empty:
+                continue
+            if any(redact_rect.intersects(fitz.Rect(ir)) for ir in image_rects):
+                pages.add(page_no)
+                break
+    return sorted(pages)
+
+
 @_with_fitz_lock
 def apply_pii_redactions(doc, selections) -> dict:
     """ユーザーが選んだ候補だけを物理的に墨消しする。
