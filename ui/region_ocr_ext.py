@@ -27,6 +27,7 @@ from core.geometry import (
     view_rect_to_raw_rect,
 )
 from core.ocr_engine import run_ocr_on_qimage
+from ui.ocr_model_confirm import confirm_model_download
 from core.ocr_cleaner import (
     _DOT_LIKE_CHARS,
     clean_scanned_qimage,
@@ -690,6 +691,12 @@ class DirectViewerRegionOCRController(QObject):
             return
         view_rect = _scene_rect_to_view_rect(self.viewer, scene_rect)
         if view_rect is None or view_rect.is_empty:
+            return
+
+        # モデルが不足していると、このまま run_ocr_on_qimage を呼ぶと
+        # 確認なしで約151MBのダウンロードが始まる迂回路だった（監査 B-2）。
+        # OCRダイアログと同じ確認を先に出し、断られたら始めない。
+        if not confirm_model_download(self.main_window):
             return
 
         self._cancel_running_ocr()
