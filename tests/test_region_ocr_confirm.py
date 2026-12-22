@@ -78,7 +78,6 @@ class TestRegionOcrConfirm(unittest.TestCase):
     def test_declined_does_not_start_ocr(self):
         from unittest import mock
 
-        from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QMessageBox
 
         import ui.region_ocr_ext as region_mod
@@ -94,19 +93,19 @@ class TestRegionOcrConfirm(unittest.TestCase):
                         with mock.patch.object(
                                 region_mod, "run_ocr_on_qimage",
                                 return_value=[]) as run_mock:
+                            # 断った場合は同期的に return し、ワーカーは
+                            # 作られない。待つ必要はない。
                             controller.start_async_ocr_on_scene_rect(
                                 QRectF(10, 10, 60, 60))
-                            QTest.qWait(300)
-                            self._app.processEvents()
                             run_mock.assert_not_called()
             self.assertIsNone(controller._active_worker)
         finally:
             self._close(doc, main_window, vp, controller)
 
     def test_accepted_starts_ocr(self):
+        import time
         from unittest import mock
 
-        from PyQt6.QtTest import QTest
         from PyQt6.QtWidgets import QMessageBox
 
         import ui.region_ocr_ext as region_mod
@@ -124,11 +123,12 @@ class TestRegionOcrConfirm(unittest.TestCase):
                                 return_value=[]) as run_mock:
                             controller.start_async_ocr_on_scene_rect(
                                 QRectF(10, 10, 60, 60))
-                            for _ in range(50):
+                            # ワーカーは別スレッドで走る。イベントループを
+                            # 回さずに、呼ばれるまで短く待つ。
+                            for _ in range(100):
                                 if run_mock.called:
                                     break
-                                QTest.qWait(100)
-                                self._app.processEvents()
+                                time.sleep(0.05)
                             self.assertTrue(run_mock.called)
         finally:
             self._close(doc, main_window, vp, controller)
