@@ -350,6 +350,11 @@ class PDFViewer(QGraphicsView):
         self.search_results = []
         self.current_search_idx = -1
         self.current_search_query = ""
+        # スクロール表示のハイライト描き直しを省くための鍵
+        # （見えているページ集合＋現在の検索位置＋検索結果の世代）。
+        # 検索結果が作り直されたら _search_results_gen を進めること。
+        self._search_results_gen = 0
+        self._search_hl_cache_key = None
         self._last_hover_scene_pos = None
 
         self._dragging_text_ann_idx = None
@@ -664,6 +669,8 @@ class PDFViewer(QGraphicsView):
 
     def clear_search_results(self):
         self.search_results.clear()
+        self._search_results_gen += 1
+        self._search_hl_cache_key = None
         self.current_search_idx = -1
         self.current_search_query = ""
         if self.search_highlight_group is not None:
@@ -812,6 +819,7 @@ class PDFViewer(QGraphicsView):
             return
         results = self._collect_search_matches(self.current_search_query)
         self.search_results = results
+        self._search_results_gen += 1
         if not results:
             self.current_search_idx = -1
             self._update_search_highlight_items()
@@ -833,6 +841,7 @@ class PDFViewer(QGraphicsView):
         self.current_search_query = clean_q
         results = self._collect_search_matches(clean_q)
         self.search_results = results
+        self._search_results_gen += 1
 
         if not results:
             self.current_search_idx = -1
@@ -906,13 +915,51 @@ class PDFViewer(QGraphicsView):
 
         self.searchStatusChanged.emit(result_idx + 1, len(self.search_results))
 
+    def _scroll_search_visible_pages(self):
+        """スクロール表示で検索ハイライトを描くページの集合を返す。
+
+        画面に見えているページ（＋上下1画面分の余白。ページ画像の描画と
+        同じ範囲）と、現在の検索対象があるページ。画面外のページの
+        ハイライトは描かない。数千件のヒットを全件描くと、検索結果の
+        移動のたびに固まるため（監査 B-3）。
+        """
+        pages = set()
+        if self._scroll_page_rects:
+            visible = self.mapToScene(self.viewport().rect()).boundingRect()
+            margin = max(200.0, self.viewport().height())
+            expanded = visible.adjusted(0, -margin, 0, margin)
+            for i, rect in self._scroll_page_rects.items():
+                if rect.intersects(expanded):
+                    pages.add(i)
+        if 0 <= self.current_search_idx < len(self.search_results):
+            pages.add(self.search_results[self.current_search_idx]["page_idx"])
+        return pages
+
     def _update_search_highlight_items(self):
+        # スクロール表示では、見えているページが変わっていなければ
+        # 描き直しを省く（スクロール中の連続した呼び出し対策）。
+        visible_pages = None
+        cache_key = None
+        if self.scroll_mode and self.current_pdf and self.search_results:
+            visible_pages = self._scroll_search_visible_pages()
+            cache_key = (
+                frozenset(visible_pages),
+                self.current_search_idx,
+                self._search_results_gen,
+            )
+            if (
+                cache_key == self._search_hl_cache_key
+                and self.search_highlight_group is not None
+            ):
+                return
+
         if self.search_highlight_group is not None:
             if self.search_highlight_group.scene() is self.scene:
                 self.scene.removeItem(self.search_highlight_group)
             self.search_highlight_group = None
 
         if not self.current_pdf or not self.search_results:
+            self._search_hl_cache_key = None
             return
 
         group = QGraphicsItemGroup()
@@ -920,8 +967,11 @@ class PDFViewer(QGraphicsView):
         has_item = False
 
         if self.scroll_mode:
-            # スクロール表示では全ページ分をスクロール座標で描く
+            # スクロール表示では見えているページ分だけスクロール座標で描く。
+            # 全件描くと数千件のヒットで移動のたびに固まる（監査 B-3）。
             for i, entry in enumerate(self.search_results):
+                if entry["page_idx"] not in visible_pages:
+                    continue
                 s_rect = self._scroll_scene_rect_for_raw_rect(
                     entry["page_idx"], entry["raw_rect"]
                 )
@@ -940,6 +990,9 @@ class PDFViewer(QGraphicsView):
             if has_item:
                 self.scene.addItem(group)
                 self.search_highlight_group = group
+                self._search_hl_cache_key = cache_key
+            else:
+                self._search_hl_cache_key = None
             return
 
         for i, entry in enumerate(self.search_results):
@@ -1807,6 +1860,11 @@ class PDFViewer(QGraphicsView):
             return
         self._render_visible_scroll_pages()
         self._update_scroll_current_page()
+        # 画面外のページのハイライトは描かないため、スクロールに合わせて
+        # ハイライトも描き直す（見えているページ集合が変わらなければ
+        # _update_search_highlight_items 側で描き直しを省く）。
+        if self.search_results:
+            self._update_search_highlight_items()
 
     def _scroll_page_at_scene_pos(self, pos: QPointF):
         """シーン座標がどのページの上か（隙間の場合は一番近いページ）を返す。"""
