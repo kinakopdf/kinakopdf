@@ -70,6 +70,63 @@ jobs:
           $p = Start-Process -FilePath dist\KinakoPDF-ocr.exe -ArgumentList "--ocr-selftest" -Wait -PassThru
           if (Test-Path ocr_selftest_result.txt) { Get-Content ocr_selftest_result.txt }
           if ($p.ExitCode -ne 0) { throw "OCR self-test failed with exit code $($p.ExitCode)" }
+      - name: Set display to Full HD (1920x1080)
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Primary screen: $($bounds.Width)x$($bounds.Height)"
+          if ($bounds.Width -ne 1920 -or $bounds.Height -ne 1080) { throw "Display is $($bounds.Width)x$($bounds.Height), not 1920x1080" }
+      - name: Screenshot the app on Windows
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win32 {
+            [DllImport("user32.dll")]
+            public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+          }
+          "@
+          function Save-Screenshot($path) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          $p = Start-Process -FilePath dist\KinakoPDF-ocr.exe -ArgumentList "tests\screenshot-sample.pdf" -PassThru
+          # --onefile の場合、Start-Process が返すのは展開用の親プロセスで
+          # ウィンドウを持たないため、タイトルで実際のアプリのウィンドウを探す
+          # タイトルは「きなこPDF (Secure Local PDF Editor)」から始まるため
+          # 先頭一致ではなく "*Secure Local PDF Editor*" で探す
+          $hwnd = 0
+          $win = $null
+          for ($i = 0; $i -lt 60 -and $hwnd -eq 0; $i++) {
+            Start-Sleep -Seconds 1
+            $win = Get-Process | Where-Object { $_.MainWindowTitle -like "*Secure Local PDF Editor*" } | Select-Object -First 1
+            if ($win) { $hwnd = $win.MainWindowHandle }
+          }
+          [Win32]::ShowWindow($hwnd, 3)
+          Start-Sleep -Seconds 5
+          Save-Screenshot "$pwd\screenshot-1.png"
+          Start-Sleep -Seconds 45
+          Save-Screenshot "$pwd\screenshot-2.png"
+          if ($win) { Stop-Process -Id $win.Id -Force -ErrorAction SilentlyContinue }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      - name: Upload screenshot as a build artifact (kept 30 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KinakoPDF-ocr-windows-screenshot
+          path: |
+            screenshot-1.png
+            screenshot-2.png
+          retention-days: 30
       - name: Upload exe as a build artifact (kept 30 days)
         uses: actions/upload-artifact@v4
         with:
