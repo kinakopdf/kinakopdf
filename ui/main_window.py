@@ -2972,7 +2972,9 @@ class MainWindow(QMainWindow):
 
     def open_photo_to_pdf_dialog(self):
         # 写真から新規PDFを作る機能なので、PDFが開かれていなくても使える
-        dlg = PhotoToPdfDialog(self)
+        # 開いている文書のパスを渡し、保存先がその文書と同じ場合は
+        # ダイアログ側で警告して止める（監査 A-6）
+        dlg = PhotoToPdfDialog(self, self.viewer.current_file)
         dlg.exec()
 
     def open_receipt_split_dialog(self):

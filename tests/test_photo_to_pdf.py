@@ -398,6 +398,102 @@ class TestPhotoDialogSmoke(unittest.TestCase):
             finally:
                 dlg.close()
 
+    def test_save_pdf_refuses_open_document(self):
+        # 監査 A-6 の再現：保存先が今開いているPDFと同じパスだと、
+        # 以前は警告なく別PDFで置き換えられていた。修正後は警告して止める。
+        from unittest import mock
+
+        import ui.photo_to_pdf_dialog as dlg_mod
+        from ui.photo_to_pdf_dialog import PhotoToPdfDialog, _PhotoItem
+        from core.photo_to_pdf import detect_document_quad, load_photo_image
+
+        img, _truth = make_photo_image()
+        with tempfile.TemporaryDirectory() as tmp:
+            photo_path = os.path.join(tmp, "photo.png")
+            self.assertTrue(img.save(photo_path, "PNG"))
+            loaded = load_photo_image(photo_path)
+            quad = detect_document_quad(loaded)
+
+            open_path = os.path.join(tmp, "開いている文書.pdf")
+            original = b"%PDF-1.4 original document bytes"
+            Path(open_path).write_bytes(original)
+
+            dlg = PhotoToPdfDialog(open_document_path=open_path)
+            try:
+                dlg._items.append(
+                    _PhotoItem(photo_path, loaded, quad, detected=True))
+                dlg.list_widget.addItem(Path(photo_path).name)
+                warned = []
+                with mock.patch.object(
+                        dlg_mod.QFileDialog, "getSaveFileName",
+                        return_value=(open_path, "")):
+                    with mock.patch.object(
+                            dlg_mod.QMessageBox, "warning",
+                            side_effect=lambda *a: warned.append(a)):
+                        dlg._save_pdf()
+                self.assertEqual(len(warned), 1)
+                self.assertIn("今開いているPDFと同じ", warned[0][2])
+                # ディスク上のファイルは置き換わっていないこと
+                self.assertEqual(Path(open_path).read_bytes(), original)
+            finally:
+                dlg.close()
+
+    def test_save_pdf_allows_other_path(self):
+        from unittest import mock
+
+        import ui.photo_to_pdf_dialog as dlg_mod
+        from ui.photo_to_pdf_dialog import PhotoToPdfDialog, _PhotoItem
+        from core.photo_to_pdf import detect_document_quad, load_photo_image
+
+        img, _truth = make_photo_image()
+        with tempfile.TemporaryDirectory() as tmp:
+            photo_path = os.path.join(tmp, "photo.png")
+            self.assertTrue(img.save(photo_path, "PNG"))
+            loaded = load_photo_image(photo_path)
+            quad = detect_document_quad(loaded)
+
+            open_path = os.path.join(tmp, "開いている文書.pdf")
+            Path(open_path).write_bytes(b"%PDF-1.4 original")
+            out_path = os.path.join(tmp, "写真.pdf")
+
+            dlg = PhotoToPdfDialog(open_document_path=open_path)
+            try:
+                dlg._items.append(
+                    _PhotoItem(photo_path, loaded, quad, detected=True))
+                dlg.list_widget.addItem(Path(photo_path).name)
+                with mock.patch.object(
+                        dlg_mod.QFileDialog, "getSaveFileName",
+                        return_value=(out_path, "")):
+                    with mock.patch.object(
+                            dlg_mod.QMessageBox, "information"):
+                        dlg._save_pdf()
+                self.assertTrue(Path(out_path).exists())
+                self.assertTrue(
+                    Path(out_path).read_bytes().startswith(b"%PDF-"))
+                self.assertEqual(
+                    Path(open_path).read_bytes(), b"%PDF-1.4 original")
+            finally:
+                dlg.close()
+
+    def test_is_open_document_matches_same_file(self):
+        from ui.photo_to_pdf_dialog import PhotoToPdfDialog
+
+        dlg = PhotoToPdfDialog(open_document_path="/tmp/Doc/開いている.pdf")
+        try:
+            self.assertTrue(
+                dlg._is_open_document("/tmp/Doc/開いている.pdf"))
+            self.assertFalse(dlg._is_open_document("/tmp/Doc/別.pdf"))
+            self.assertFalse(dlg._is_open_document("/tmp/Doc/開いている2.pdf"))
+        finally:
+            dlg.close()
+
+        # 文書を開いていない場合は常に False
+        dlg2 = PhotoToPdfDialog()
+        try:
+            self.assertFalse(dlg2._is_open_document("/tmp/Doc/開いている.pdf"))
+        finally:
+            dlg2.close()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -163,14 +163,20 @@ class _PhotoItem:
 
 
 class PhotoToPdfDialog(QDialog):
-    """写真をPDF化するダイアログ。"""
+    """写真をPDF化するダイアログ。
 
-    def __init__(self, parent=None):
+    open_document_path には、現在開いている文書のパスを渡す。
+    保存先がそのパスと同じ場合は警告して保存を止める（監査 A-6）。
+    """
+
+    def __init__(self, parent=None, open_document_path=None):
         super().__init__(parent)
         self.setWindowTitle("写真をPDF化")
         self.resize(880, 600)
         self._items = []
         self._current = -1
+        self._open_document_path = (
+            str(open_document_path) if open_document_path else None)
 
         main = QHBoxLayout(self)
 
@@ -366,6 +372,20 @@ class PhotoToPdfDialog(QDialog):
             item.quad = rotate_quad_90(item.quad, old_w, old_h, clockwise)
         self.preview.set_image(item.image, item.quad)
 
+    def _is_open_document(self, filepath) -> bool:
+        """filepath が現在開いている文書のパスと同じか。"""
+        if not self._open_document_path:
+            return False
+        try:
+            return Path(filepath).resolve() == Path(
+                self._open_document_path).resolve()
+        except Exception:
+            import os
+
+            return os.path.normcase(os.path.abspath(str(filepath))) == (
+                os.path.normcase(
+                    os.path.abspath(self._open_document_path)))
+
     # --------------------------------------------------
     # PDF化
     # --------------------------------------------------
@@ -394,6 +414,18 @@ class PhotoToPdfDialog(QDialog):
             return
         if not filepath.lower().endswith(".pdf"):
             filepath += ".pdf"
+        # 保存先が今開いている文書と同じパスなら止める（監査 A-6）。
+        # 以前はチェックがなく、開いている文書を別PDFで黙って
+        # 置き換えられてしまっていた。表記の違い（相対／絶対パス、
+        # 大文字・小文字）は resolve＋normcase で吸収する。
+        if self._open_document_path and self._is_open_document(filepath):
+            QMessageBox.warning(
+                self, "保存できません",
+                "保存先が今開いているPDFと同じファイルです。\n"
+                "開いている文書を上書きしてしまうため、"
+                "別の名前で保存してください。\n"
+                f"{filepath}")
+            return
         try:
             Path(filepath).write_bytes(data)
         except Exception as e:
