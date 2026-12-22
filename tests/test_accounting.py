@@ -350,7 +350,9 @@ class TestPii(unittest.TestCase):
 
     def test_apply_empty_selection(self):
         doc = make_doc_with_lines(["何もない"])
-        self.assertEqual(apply_pii_redactions(doc, []), {"redacted": 0, "pages": 0})
+        self.assertEqual(apply_pii_redactions(doc, []),
+                         {"redacted": 0, "pages": 0, "metadata_cleaned": 0,
+                          "annotations_deleted": 0, "attachments_deleted": 0})
 
 
 class TestSignature(unittest.TestCase):

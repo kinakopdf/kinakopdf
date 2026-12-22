@@ -219,10 +219,27 @@ def extract_voucher_fields_from_doc(doc, page_limit: int = 3) -> dict:
     return extract_voucher_fields("\n".join(parts))
 
 
+def _escape_csv_formula(value: str) -> str:
+    """CSV のセルが表計算ソフトで式として実行されないよう逃がす。
+
+    セルの先頭（先頭の空白類も含む）が = + - @ の場合、Excel などは
+    そのセルを数式として実行してしまう（CSV 式インジェクション）。
+    先頭に '（シングルクォート）を付けると文字列として扱われる。
+    xlsx は共有文字列（shared strings）で書き出すため対象外。
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    stripped = value.lstrip(" \t\r\n")
+    if stripped and stripped[0] in "=+-@":
+        return "'" + value
+    return value
+
+
 def voucher_rows_to_csv(rows) -> str:
     """証憑一覧 rows（dict のリスト）を CSV 文字列にする。
 
     列: ファイル名, 日付, 取引先, 金額, インボイス番号, 備考
+    式として実行されうるセルは _escape_csv_formula で逃がす。
     """
     buf = io.StringIO(newline="")
     writer = csv.writer(buf)
@@ -230,12 +247,12 @@ def voucher_rows_to_csv(rows) -> str:
     for r in rows:
         amount = r.get("amount")
         writer.writerow([
-            r.get("file", ""),
-            r.get("date", ""),
-            r.get("vendor", ""),
+            _escape_csv_formula(r.get("file", "")),
+            _escape_csv_formula(r.get("date", "")),
+            _escape_csv_formula(r.get("vendor", "")),
             "" if amount is None else int(amount),
-            r.get("invoice_no", ""),
-            r.get("note", ""),
+            _escape_csv_formula(r.get("invoice_no", "")),
+            _escape_csv_formula(r.get("note", "")),
         ])
     return buf.getvalue()
 
@@ -615,13 +632,22 @@ PII_KINDS = {
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 _PHONE_HYPHEN_RE = re.compile(r"0\d{1,4}-\d{1,4}-\d{4}")
 _PHONE_MOBILE_RE = re.compile(r"(?<!\d)(?:090|080|070|050)\d{8}(?!\d)")
+# ハイフンなし固定電話（03 + 8桁など、10桁）。携帯の11桁とは長さが違う。
+_PHONE_PLAIN_RE = re.compile(r"(?<!\d)0\d{9}(?!\d)")
 # マイナンバーは12桁。単独の12桁は他の番号と紛らわしいため、
 # 「マイナンバー」「個人番号」の表示が近くにある場合か、
 # 検査用数字（チェックディジット）が一致する場合にだけ候補にする。
 _MY_NUMBER_RE = re.compile(r"(?<!\d)(\d{12})(?!\d)")
+# マイナンバーの区切り表記（1234 5678 9012 / 1234-5678-9012）。
+# _norm（NFKC）で全角数字・全角ハイフンは半角になっている前提。
+_MY_NUMBER_SEP_RE = re.compile(
+    r"(?<!\d)(\d{4})[\s\-‐‑ー]{1,3}(\d{4})[\s\-‐‑ー]{1,3}(\d{4})(?!\d)")
 _MY_NUMBER_LABEL_RE = re.compile(r"(マイナンバー|個人番号)")
 # 口座番号は7桁が一般的。ラベル付きのものだけ候補にする（単独の7桁は誤検出が多いため）。
-_BANK_ACCOUNT_RE = re.compile(r"(?:口座番号|普通預金|当座預金|口座)[：:\s]*(\d{7})")
+# ラベルと数字が別行などで離れていても、ラベルの後ろ40文字以内にある7桁を拾う。
+_BANK_LABEL_RE = re.compile(r"(?:口座番号|普通預金|当座預金|口座)")
+_BANK_DIGITS_RE = re.compile(r"(?<!\d)(\d{7})(?!\d)")
+_BANK_WINDOW = 40
 
 
 def compute_my_number_check_digit(base11: str) -> int:
@@ -682,54 +708,158 @@ def _search_rects(page, text: str):
 def find_pii_candidates(doc) -> list:
     """文書全体から個人情報パターンに一致する文字列を検出し、候補として返す。
 
-    戻り値: [{"page", "kind", "kind_label", "text", "note", "rects": [fitz.Rect]}]
+    走査対象はページの文字層だけでなく、文書情報（メタデータ）、
+    注釈の内容、添付ファイルの名前と中身（テキストとして読めるもの）も含む。
+    戻り値: [{"page", "kind", "kind_label", "text", "note", "rects": [fitz.Rect],
+              "source": "page" | "metadata" | "annotation" | "attachment",
+              "meta_key", "name"}]
+    source が "page" / "annotation" の候補は page（1始まり）と rects を持ち、
+    "metadata" / "attachment" の候補は文書全体が対象のため page は 0、rects は空。
     自動では何も消さない。UI でユーザーが選んだものだけ墨消しする。
     rects が空の候補は位置が特定できなかったため墨消しできない（note に記載）。
+    ただし文書全体の候補（メタデータ・添付）は rects がなくても
+    apply_pii_redactions で文書全体から消せる。
     """
     candidates = []
-    for page_idx, page in enumerate(doc):
-        try:
-            text = page.get_text("text")
-        except Exception:
-            continue
-        text_norm = _norm(text)
-        seen = set()
+    seen = set()
 
-        def _add(kind, matched_text, note=""):
-            key = (page_idx, kind, matched_text)
-            if key in seen:
-                return
-            seen.add(key)
-            rects = _search_rects(page, matched_text)
-            if not rects:
-                note = (note + "（位置が特定できなかったため墨消しできません）").strip()
-            candidates.append({
-                "page": page_idx + 1,
-                "kind": kind,
-                "kind_label": PII_KINDS[kind],
-                "text": matched_text,
-                "note": note,
-                "rects": rects,
-            })
+    def _add(page_idx, kind, matched_text, note="", rects=None, source="page",
+             meta_key="", name=""):
+        key = (page_idx, kind, matched_text, source, meta_key, name)
+        if key in seen:
+            return
+        seen.add(key)
+        rects = list(rects or [])
+        if not rects and source == "page":
+            note = (note + "（位置が特定できなかったため墨消しできません）").strip()
+        candidates.append({
+            "page": page_idx + 1,
+            "kind": kind,
+            "kind_label": PII_KINDS[kind],
+            "text": matched_text,
+            "note": note,
+            "rects": rects,
+            "source": source,
+            "meta_key": meta_key,
+            "name": name,
+        })
+
+    def _scan_text(page_idx, page, text_norm, source="page", meta_key="", name=""):
+        """1つのテキスト（ページ文字層・注釈内容など）から候補を拾う。
+
+        rects はページ文字層からの検索で求める。注釈内容など
+        ページ文字層にない文字列は rects を求めない（呼び出し側で渡す）。
+        """
+        def _add_text(kind, matched_text, note="", rects=None):
+            _add(page_idx, kind, matched_text, note, rects, source, meta_key, name)
 
         for m in _EMAIL_RE.finditer(text_norm):
-            _add("email", m.group(0))
+            _add_text("email", m.group(0))
         for m in _PHONE_HYPHEN_RE.finditer(text_norm):
-            _add("phone", m.group(0))
+            _add_text("phone", m.group(0))
         for m in _PHONE_MOBILE_RE.finditer(text_norm):
-            _add("phone", m.group(0))
-        # 口座番号（ラベル付き7桁）
-        for m in _BANK_ACCOUNT_RE.finditer(text_norm):
-            _add("bank_account", m.group(1),
-                 note="「口座番号」などの表示の後ろの7桁")
+            _add_text("phone", m.group(0))
+        for m in _PHONE_PLAIN_RE.finditer(text_norm):
+            _add_text("phone", m.group(0))
+        # 口座番号（ラベル付き7桁。ラベルと数字が離れていても拾う）
+        for label_m in _BANK_LABEL_RE.finditer(text_norm):
+            window = text_norm[label_m.end():label_m.end() + _BANK_WINDOW]
+            digits_m = _BANK_DIGITS_RE.search(window)
+            if digits_m:
+                _add_text("bank_account", digits_m.group(1),
+                          note="「口座番号」などの表示の近くにある7桁")
         # マイナンバー（12桁：ラベル付き、または検査用数字が一致するもの）
         has_label = bool(_MY_NUMBER_LABEL_RE.search(text_norm))
         for m in _MY_NUMBER_RE.finditer(text_norm):
             digits = m.group(1)
             check = validate_my_number(digits)
             if has_label or check["valid"]:
-                _add("my_number", digits,
-                     note="検査用数字が一致" if check["valid"] else "「マイナンバー」の表示あり")
+                _add_text("my_number", digits,
+                          note="検査用数字が一致" if check["valid"] else "「マイナンバー」の表示あり")
+        for m in _MY_NUMBER_SEP_RE.finditer(text_norm):
+            digits = m.group(1) + m.group(2) + m.group(3)
+            check = validate_my_number(digits)
+            if has_label or check["valid"]:
+                _add_text("my_number", m.group(0),
+                          note="検査用数字が一致" if check["valid"] else "「マイナンバー」の表示あり")
+
+    for page_idx, page in enumerate(doc):
+        try:
+            text = page.get_text("text")
+        except Exception:
+            continue
+        text_norm = _norm(text)
+        # ページ文字層の候補は _search_rects で矩形を求めるため、
+        # ここでは _scan_text の結果に rects を付け直す。
+        before = len(candidates)
+        _scan_text(page_idx, page, text_norm)
+        for cand in candidates[before:]:
+            if cand["source"] == "page" and not cand["rects"]:
+                cand["rects"] = _search_rects(page, cand["text"])
+                if not cand["rects"]:
+                    cand["note"] = (cand["note"] + "（位置が特定できなかったため墨消しできません）").strip()
+        # 注釈の内容（ページ文字層には出てこない）
+        try:
+            annots = list(page.annots() or [])
+        except Exception:
+            annots = []
+        for annot in annots:
+            try:
+                info = annot.info or {}
+            except Exception:
+                continue
+            content = _norm(info.get("content") or "")
+            if not content:
+                continue
+            before = len(candidates)
+            _scan_text(page_idx, page, content, source="annotation")
+            for cand in candidates[before:]:
+                # 注釈の候補は注釈の矩形で墨消し（注釈ごと削除する）
+                try:
+                    cand["rects"] = [fitz.Rect(annot.rect)]
+                except Exception:
+                    cand["rects"] = []
+                cand["note"] = (cand["note"] + "（注釈の内容に含まれています）").strip()
+
+    # 文書情報（メタデータ）の値
+    try:
+        metadata = dict(doc.metadata or {})
+    except Exception:
+        metadata = {}
+    for meta_key in ("title", "author", "subject", "keywords", "creator"):
+        value = metadata.get(meta_key)
+        if not value:
+            continue
+        before = len(candidates)
+        _scan_text(-1, None, _norm(value), source="metadata", meta_key=meta_key)
+        for cand in candidates[before:]:
+            cand["note"] = (cand["note"] + f"（文書情報の「{meta_key}」に含まれています）").strip()
+
+    # 添付ファイルの名前と中身（テキストとして読めるものだけ）
+    try:
+        emb_names = list(doc.embfile_names() or [])
+    except Exception:
+        emb_names = []
+    for name in emb_names:
+        before = len(candidates)
+        _scan_text(-1, None, _norm(name), source="attachment", name=name)
+        for cand in candidates[before:]:
+            cand["note"] = (cand["note"] + "（添付ファイルの名前に含まれています）").strip()
+        try:
+            data = doc.embfile_get(name)
+        except Exception:
+            data = None
+        if data and len(data) <= 1_000_000:
+            try:
+                content = data.decode("utf-8")
+            except UnicodeDecodeError:
+                content = ""
+            if content:
+                before = len(candidates)
+                _scan_text(-1, None, _norm(content), source="attachment", name=name)
+                for cand in candidates[before:]:
+                    cand["note"] = (cand["note"] + "（添付ファイルの中身に含まれています）").strip()
+
     candidates.sort(key=lambda c: (c["page"], c["kind"], c["text"]))
     return candidates
 
@@ -738,14 +868,103 @@ def find_pii_candidates(doc) -> list:
 def apply_pii_redactions(doc, selections) -> dict:
     """ユーザーが選んだ候補だけを物理的に墨消しする。
 
-    selections: [{"page": 1始まり, "rects": [fitz.Rect, ...]}]
-    戻り値: {"redacted": 墨消しした箇所数, "pages": 処理したページ数}
+    selections: find_pii_candidates が返した候補のリスト。
+    source ごとの消し方:
+      - "page": 矩形の範囲を墨消しする。重なる画像は丸ごと消し、
+        範囲に触れる線画も消す（スキャン画像の中の個人情報や
+        罫線で書かれた個人情報が残らないようにするため）。
+      - "annotation": 内容に個人情報が含まれる注釈を削除する。
+      - "metadata": 文書情報の値から該当の文字列を取り除く。
+      - "attachment": 個人情報を含む添付ファイルを削除する。
+    戻り値: {"redacted": 墨消しした箇所数, "pages": 処理したページ数,
+             "metadata_cleaned": 文書情報の値を直した件数,
+             "annotations_deleted": 削除した注釈の件数,
+             "attachments_deleted": 削除した添付ファイルの件数}
     墨消しは物理削除（復旧不可）。呼び出し前に必ずユーザー確認を取ること。
     """
     redacted = 0
     pages_done = set()
+    metadata_cleaned = 0
+    annotations_deleted = 0
+    attachments_deleted = 0
     by_page = {}
     for sel in selections:
+        source = sel.get("source", "page")
+        if source == "metadata":
+            meta_key = sel.get("meta_key", "")
+            matched = sel.get("text", "")
+            if not meta_key or not matched:
+                continue
+            try:
+                metadata = dict(doc.metadata or {})
+            except Exception:
+                continue
+            value = metadata.get(meta_key) or ""
+            if matched not in value:
+                continue
+            metadata[meta_key] = value.replace(matched, "")
+            try:
+                allowed_keys = ("title", "author", "subject", "keywords",
+                                "creator", "producer", "creationDate", "modDate")
+                clean_meta = {k: metadata[k] for k in allowed_keys
+                              if metadata.get(k)}
+                doc.set_metadata(clean_meta)
+                metadata_cleaned += 1
+            except Exception:
+                pass
+            continue
+        if source == "attachment":
+            name = sel.get("name", "")
+            if not name:
+                continue
+            try:
+                names = list(doc.embfile_names() or [])
+            except Exception:
+                continue
+            if name not in names:
+                continue
+            try:
+                doc.embfile_del(name)
+                attachments_deleted += 1
+            except Exception:
+                pass
+            continue
+        if source == "annotation":
+            page_no = int(sel.get("page", 0))
+            matched = sel.get("text", "")
+            rects = sel.get("rects") or []
+            if not (1 <= page_no <= len(doc)):
+                continue
+            page = doc[page_no - 1]
+            try:
+                annots = list(page.annots() or [])
+            except Exception:
+                annots = []
+            deleted_here = 0
+            for annot in annots:
+                try:
+                    content = (annot.info or {}).get("content") or ""
+                except Exception:
+                    continue
+                if matched and matched not in content:
+                    continue
+                if rects:
+                    try:
+                        annot_rect = fitz.Rect(annot.rect)
+                    except Exception:
+                        continue
+                    if not any(annot_rect.intersects(fitz.Rect(r)) for r in rects):
+                        continue
+                try:
+                    page.delete_annot(annot)
+                    annotations_deleted += 1
+                    deleted_here += 1
+                except Exception:
+                    pass
+            if deleted_here:
+                pages_done.add(page_no)
+            continue
+        # source == "page": 矩形の墨消し
         page_no = int(sel.get("page", 0))
         rects = sel.get("rects") or []
         if not (1 <= page_no <= len(doc)) or not rects:
@@ -763,13 +982,16 @@ def apply_pii_redactions(doc, selections) -> dict:
             pages_done.add(page_no)
         try:
             page.apply_redactions(
-                images=getattr(fitz, "PDF_REDACT_IMAGE_NONE", 0),
-                graphics=getattr(fitz, "PDF_REDACT_LINE_ART_NONE", 0),
+                images=getattr(fitz, "PDF_REDACT_IMAGE_REMOVE", 0),
+                graphics=getattr(fitz, "PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED", 0),
                 text=getattr(fitz, "PDF_REDACT_TEXT_REMOVE", 0),
             )
         except TypeError:
             page.apply_redactions()
-    return {"redacted": redacted, "pages": len(pages_done)}
+    return {"redacted": redacted, "pages": len(pages_done),
+            "metadata_cleaned": metadata_cleaned,
+            "annotations_deleted": annotations_deleted,
+            "attachments_deleted": attachments_deleted}
 
 
 # ============================================================
