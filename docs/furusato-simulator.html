@@ -92,7 +92,7 @@ footer p{text-indent:1em;margin:6px 0}
 </header>
 
 <div class="banner">
-<strong></strong>これは試算のためのツールです。計算結果の正確性について責任は負えません。実際の控除額は、お住まいの市区町村から届く住民税の決定通知書でご確認ください。入力した内容はこのブラウザの中にだけあり、外部へ送信されません。
+<strong></strong>これは試算のためのツールです。計算結果の正確性について責任は負えません。実際の控除額は、お住まいの市区町村から届く住民税の決定通知書でご確認ください。入力した内容はこのブラウザの中にだけあり、外部へ送信されることはありません。
 </div>
 
 <div class="card">
@@ -800,6 +800,34 @@ $("calcBtn").addEventListener("click", () => {
   }
   if (medicalImpact !== null && medicalImpact > 0) {
     html += "<p>🏥 <strong>医療費控除の影響</strong>：医療費控除（" + fmt(der.medical) + " 円）があるため、上限額は控除がない場合より約 <strong>" + fmt(Math.floor(medicalImpact / 1000) * 1000) + " 円</strong> 低くなっています。</p>";
+  }
+
+  /* ===== 確定申告と年末調整（ワンストップ特例）の比較 ===== */
+  if (limit > 2000) {
+    const inpK = Object.assign({}, inp, { method: "kakutei" });
+    const inpO = Object.assign({}, inp, { method: "onestop" });
+    const resK = findLimit(inpK, der);
+    const resO = findLimit(inpO, der);
+    const atK = computeTaxes(inpK, der, Math.max(resK.limit, 0));
+    const atO = computeTaxes(inpO, der, Math.max(resO.limit, 0));
+    const itK = resK.base.itFinal - atK.itFinal;
+    const rtK = resK.base.rtTotal - atK.rtTotal;
+    const itO = resO.base.itFinal - atO.itFinal;
+    const rtO = resO.base.rtTotal - atO.rtTotal;
+    const crow = (label, a, b) => "<tr><td>" + label + "</td><td>" + fmt(a) + " 円</td><td>" + fmt(b) + " 円</td></tr>";
+    html += "<details open><summary>確定申告と年末調整（ワンストップ特例）の比較</summary><div class='in'>";
+    html += "<p class='small'>ふるさと納税の控除を受ける方法は2つあります。同じ金額を寄附した場合、戻る合計は原則同じです。違うのは、所得税で戻るか住民税だけで戻るかと、上限額です。</p>";
+    html += "<table><thead><tr><th></th><th>確定申告</th><th>年末調整（ワンストップ特例）</th></tr></thead><tbody>";
+    html += crow("寄附の上限額", Math.floor(resK.limit / 1000) * 1000, Math.floor(resO.limit / 1000) * 1000);
+    html += crow("所得税から戻る分", itK, itO);
+    html += crow("住民税から引かれる分", rtK, rtO);
+    html += "<tr class='total'><td>戻る合計</td><td>" + fmt(itK + rtK) + " 円</td><td>" + fmt(itO + rtO) + " 円</td></tr>";
+    html += "<tr><td>お金が戻る時期</td><td class='note'>所得税は申告から1〜2か月後に還付、住民税は翌年6月から減額</td><td class='note'>住民税は翌年6月からまとめて減額（所得税の還付はありません）</td></tr>";
+    html += "</tbody></table>";
+    if (der.medical > 0) html += "<p class='small'>⚠ 医療費控除（" + fmt(der.medical) + " 円）がある方は、確定申告が必要です。ワンストップ特例は使えません。確定申告をするとワンストップ特例の申請は無効になります。</p>";
+    if (der.housingPotential > 0 && resO.limit > resK.limit) html += "<p class='small'>🏠 住宅ローン控除があるため、ワンストップ特例のほうが上限額が高くなっています（確定申告 " + fmt(Math.floor(resK.limit / 1000) * 1000) + " 円／ワンストップ特例 " + fmt(Math.floor(resO.limit / 1000) * 1000) + " 円）。</p>";
+    html += "<p class='small'>ワンストップ特例は、確定申告をしない給与所得者などで、寄附先が5団体以内の場合に使えます。医療費控除や住宅ローン控除の初年度などで確定申告をする場合は、ワンストップ特例ではなく確定申告で控除を受けます。</p>";
+    html += "</div></details>";
   }
 
   /* ===== 計算の根拠 ===== */
