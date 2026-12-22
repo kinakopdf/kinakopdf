@@ -438,6 +438,106 @@ class TestModelDownloadConfirm(unittest.TestCase):
             doc.close()
 
 
+class TestTestOcrButtonConfirm(unittest.TestCase):
+    """「このページでOCRをテスト実行」ボタンのモデル不足時確認。
+
+    監査 B-2 の迂回路：修正前は _confirm_model_download() を呼ばず、
+    モデル欠落時に確認なしで約151MBのダウンロードが始まっていた。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls._app = QApplication.instance() or QApplication([])
+
+    def _make_dialog_with_image(self):
+        import fitz
+        from types import SimpleNamespace
+
+        from PyQt6.QtGui import QImage
+
+        from ui.ocr_dialog import ScanCleanOcrDialog
+
+        doc = fitz.open()
+        doc.new_page(width=200, height=200)
+        viewer = SimpleNamespace(current_pdf=doc, current_page_idx=0)
+        dlg = ScanCleanOcrDialog(viewer)
+        img = QImage(100, 100, QImage.Format.Format_RGB32)
+        img.fill(0xFFFFFF)
+        dlg._cleaned_qimg = img
+        return doc, dlg
+
+    def _missing_model_patches(self):
+        from unittest import mock
+
+        import core.ocr_engine as ocr_engine
+
+        info = {
+            "files": ["det.onnx", "rec.onnx"],
+            "total_mb": 151,
+            "url": "https://lab.ndl.go.jp/dataset/ndlocr-lite/onnx/v2/",
+        }
+        return (
+            mock.patch.object(ocr_engine, "engine_ready", return_value=False),
+            mock.patch.object(ocr_engine, "missing_model_info", return_value=info),
+        )
+
+    def test_declined_does_not_start_ocr(self):
+        from unittest import mock
+
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QMessageBox
+
+        import ui.ocr_dialog as dlg_mod
+
+        doc, dlg = self._make_dialog_with_image()
+        try:
+            ready, missing = self._missing_model_patches()
+            with ready, missing:
+                with mock.patch.object(
+                        QMessageBox, "question",
+                        return_value=QMessageBox.StandardButton.No):
+                    with mock.patch.object(
+                            dlg_mod, "run_ocr_on_qimage",
+                            return_value=[]) as run_mock:
+                        dlg._on_test_ocr_clicked()
+                        QTest.qWait(300)
+                        self._app.processEvents()
+                        run_mock.assert_not_called()
+            self.assertIsNone(dlg._test_cancel_event)
+        finally:
+            dlg.close()
+            doc.close()
+
+    def test_accepted_starts_ocr(self):
+        from unittest import mock
+
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QMessageBox
+
+        import ui.ocr_dialog as dlg_mod
+
+        doc, dlg = self._make_dialog_with_image()
+        try:
+            ready, missing = self._missing_model_patches()
+            with ready, missing:
+                with mock.patch.object(
+                        QMessageBox, "question",
+                        return_value=QMessageBox.StandardButton.Yes):
+                    with mock.patch.object(
+                            dlg_mod, "run_ocr_on_qimage",
+                            return_value=[]) as run_mock:
+                        dlg._on_test_ocr_clicked()
+                        for _ in range(50):
+                            if run_mock.called:
+                                break
+                            QTest.qWait(100)
+                            self._app.processEvents()
+                        self.assertTrue(run_mock.called)
+        finally:
+            dlg.close()
+            doc.close()
+
+
 class TestDialogDefaultMode(unittest.TestCase):
     """ダイアログの標準の実行内容が「OCR文字も埋め込む」であること。
 

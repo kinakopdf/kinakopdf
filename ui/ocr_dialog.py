@@ -794,6 +794,12 @@ class ScanCleanOcrDialog(QDialog):
             self.txt_ocr_preview.setPlainText("（OCRテストを中止しました）")
             return
 
+        # モデルが不足していると、ここから run_ocr_on_qimage を呼ぶと
+        # 確認なしで約151MBのダウンロードが始まる迂回路だった（監査 B-2）。
+        # メインのOCR実行と同じ確認を先に出し、断られたら始めない。
+        if not self._confirm_model_download():
+            return
+
         self._clear_ocr_overlay_boxes()
         self._test_cancel_event = threading.Event()
         self.btn_test_ocr.setText("⏳ OCR解析中... (クリックで中止)")
@@ -852,39 +858,12 @@ class ScanCleanOcrDialog(QDialog):
     def _confirm_model_download(self) -> bool:
         """OCRモデルが不足している場合、ダウンロード前に確認する。
 
-        戻り値: 処理を続けてよいか。モデルが揃っている場合や、
-        ndlocr-lite が入っていない場合は True（後者はエンジン読み込み
-        時のエラー表示に任せる）。
+        確認の本体は ui.ocr_model_confirm.confirm_model_download
+        （範囲OCRと共通の経路）。戻り値: 処理を続けてよいか。
         """
-        try:
-            from core.ocr_engine import engine_ready, missing_model_info
-        except Exception:
-            return True
-        try:
-            if engine_ready():
-                return True
-            info = missing_model_info()
-        except Exception:
-            return True
-        if info is None:
-            return True
-        files_text = "\n".join(f"・{name}" for name in info["files"])
-        answer = QMessageBox.question(
-            self, "OCRモデルのダウンロード",
-            "OCRに必要なモデルがこのPCにありません。\n"
-            "国会図書館のサーバーからダウンロードします。\n\n"
-            f"ダウンロード元: {info['url']}\n"
-            f"{files_text}\n"
-            f"合計 約{info['total_mb']}MB\n\n"
-            "ダウンロード中は「中止」で処理を止められますが、"
-            "ダウンロード自体は裏で続くことがあります。"
-            "終われば次回から確認なしで使えます。\n"
-            "ダウンロードしますか？",
-            QMessageBox.StandardButton.Yes
-            | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        return answer == QMessageBox.StandardButton.Yes
+        from ui.ocr_model_confirm import confirm_model_download
+
+        return confirm_model_download(self)
 
     def _on_apply_clicked(self):
         if not self.doc:
