@@ -114,6 +114,22 @@ def _otsu_threshold(samples, step=7):
     return thr
 
 
+def _fallback_zoom(width_pt, height_pt):
+    """上限を守る安全な倍率。両辺とも 1px 以下になる倍率を返す。
+
+    長辺が正の有限値なら 1.0 / 長辺（既存の最終フォールバックと
+    同じ考え方）。長辺が 0・負・inf・nan の場合や、1.0 / 長辺が
+    浮動小数点の範囲を超える場合は 1.0 を返す（描画する意味の
+    ある寸法がないため、例外を上げないことを優先する）。
+    """
+    longest = max(width_pt, height_pt)
+    if math.isfinite(longest) and longest > 0:
+        zoom = 1.0 / longest
+        if math.isfinite(zoom) and zoom > 0:
+            return zoom
+    return 1.0
+
+
 def _zoom_within_pixel_limit(width_pt, height_pt):
     """整数寸法（切り上げ）の積が MAX_RENDER_PIXELS 以下になる倍率を返す。
 
@@ -133,25 +149,44 @@ def _zoom_within_pixel_limit(width_pt, height_pt):
     ことがあるため、わずかに絞ってから整数寸法で確認し、超えて
     いれば下げ直す（確認ループ）。通常のページでは最初の確認で
     通るため、挙動は変わらない。
+
+    極小値・0・負・inf・nan のガード（監査 R2d A-1）：
+    呼び出し元の _ink_points は rect.width <= 0 or rect.height <= 0
+    を先に弾くため、通常の呼び出し経路ではここには来ない。
+    それでも関数単体で呼ばれたときに例外を上げないよう、入口で
+    非正・非有限の入力を弾き、計算中のオーバーフロー（例：
+    高さ 1e-300pt で MAX * w / h が inf になり math.floor(inf)
+    が OverflowError、0 での除算で ZeroDivisionError）も拾って
+    安全なフォールバック倍率を返す。
     """
-    target_w = int(math.floor(
-        math.sqrt(MAX_RENDER_PIXELS * width_pt / height_pt)))
-    # 極端な横長では target_w が上限を超える。頭打ちにして
-    # th = 1 とし、tw * th <= MAX を保つ。
-    target_w = max(1, min(target_w, MAX_RENDER_PIXELS))
-    target_h = max(1, MAX_RENDER_PIXELS // target_w)
-    zoom = min(target_w / width_pt, target_h / height_pt)
-    # 丸めで切り上げ寸法が目標を 1 だけ超えないよう、わずかに絞る。
-    zoom *= (1.0 - 1e-9)
-    for _ in range(4):
-        est_w = math.ceil(width_pt * zoom)
-        est_h = math.ceil(height_pt * zoom)
-        if est_w * est_h <= MAX_RENDER_PIXELS:
-            return zoom
-        zoom *= MAX_RENDER_PIXELS / (est_w * est_h)
+    # 入口ガード：非正・非有限の入力は計算に入れない。
+    if (not math.isfinite(width_pt) or not math.isfinite(height_pt)
+            or width_pt <= 0 or height_pt <= 0):
+        return _fallback_zoom(width_pt, height_pt)
+    try:
+        target_w = int(math.floor(
+            math.sqrt(MAX_RENDER_PIXELS * width_pt / height_pt)))
+        # 極端な横長では target_w が上限を超える。頭打ちにして
+        # th = 1 とし、tw * th <= MAX を保つ。
+        target_w = max(1, min(target_w, MAX_RENDER_PIXELS))
+        target_h = max(1, MAX_RENDER_PIXELS // target_w)
+        zoom = min(target_w / width_pt, target_h / height_pt)
+        # 丸めで切り上げ寸法が目標を 1 だけ超えないよう、わずかに絞る。
+        zoom *= (1.0 - 1e-9)
+        for _ in range(4):
+            est_w = math.ceil(width_pt * zoom)
+            est_h = math.ceil(height_pt * zoom)
+            if est_w * est_h <= MAX_RENDER_PIXELS:
+                return zoom
+            zoom *= MAX_RENDER_PIXELS / (est_w * est_h)
+    except (OverflowError, ValueError, ZeroDivisionError):
+        # 極小値（例：1e-300pt 級）などで中間計算が inf・nan に
+        # なった場合。倍率の上限保証ではなく計算の堅牢化のため、
+        # ここでは安全なフォールバック倍率を返す。
+        return _fallback_zoom(width_pt, height_pt)
     # ここには到達しないはずだが、念のため解像度を捨ててでも
     # 上限を守る倍率に落とす（両辺とも 1px 以下になる）。
-    return 1.0 / max(width_pt, height_pt)
+    return _fallback_zoom(width_pt, height_pt)
 
 
 def _ink_points(page):
