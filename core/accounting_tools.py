@@ -988,8 +988,11 @@ def apply_pii_redactions(doc, selections) -> dict:
             try:
                 allowed_keys = ("title", "author", "subject", "keywords",
                                 "creator", "producer", "creationDate", "modDate")
+                # 空になったキーも "" で渡す。辞書に無いキーは
+                # set_metadata が変更しないため、除外すると他の項目の
+                # 古い値が書き戻されて空になった項目が消えない。
                 clean_meta = {k: metadata[k] for k in allowed_keys
-                              if metadata.get(k)}
+                              if metadata.get(k) or k == meta_key}
                 doc.set_metadata(clean_meta)
                 metadata_cleaned += 1
             except Exception:
