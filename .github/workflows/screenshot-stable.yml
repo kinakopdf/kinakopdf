@@ -1,0 +1,97 @@
+# きなこPDF v1.0.17（安定版）の Windows 起動確認だけをする手順。
+# 既に公開済みの v1.0.17 Release から KinakoPDF.exe を落として起動し、
+# 画面を2枚撮って成果物として残す。ビルドはしない。
+# タグ打ち・Release作成・Store操作はしない。
+name: screenshot-stable
+
+on:
+  workflow_dispatch:
+
+jobs:
+  screenshot-windows-exe-stable:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download KinakoPDF.exe from the v1.0.17 Release
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ok = $false
+          try {
+            gh release download v1.0.17 --repo kinakopdf/kinakopdf --pattern "KinakoPDF.exe" --dir .
+            if (Test-Path KinakoPDF.exe) { $ok = $true }
+          } catch {
+            Write-Host "gh release download failed: $($_.Exception.Message)"
+          }
+          if (-not $ok) {
+            Write-Host "Falling back to direct download from the Release URL"
+            Invoke-WebRequest -Uri "https://github.com/kinakopdf/kinakopdf/releases/download/v1.0.17/KinakoPDF.exe" -OutFile "KinakoPDF.exe"
+          }
+      - name: Check the exe exists
+        shell: powershell
+        run: |
+          if (-not (Test-Path KinakoPDF.exe)) { throw "KinakoPDF.exe was not downloaded" }
+          (Get-Item KinakoPDF.exe).Length
+      - name: Set display to Full HD (1920x1080)
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Primary screen: $($bounds.Width)x$($bounds.Height)"
+          if ($bounds.Width -ne 1920 -or $bounds.Height -ne 1080) { throw "Display is $($bounds.Width)x$($bounds.Height), not 1920x1080" }
+      - name: Screenshot the app on Windows
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win32 {
+            [DllImport("user32.dll")]
+            public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+          }
+          "@
+          function Save-Screenshot($path) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          $p = Start-Process -FilePath KinakoPDF.exe -ArgumentList "tests\screenshot-sample.pdf" -PassThru
+          # --onefile の場合、Start-Process が返すのは展開用の親プロセスで
+          # ウィンドウを持たないため、タイトルで実際のアプリのウィンドウを探す。
+          # 安定版のタイトルは「きなこPDF (Secure Local PDF Editor)」から始まる
+          # （core/geometry.py の APP_NAME）ため、先頭に * を付けて探す。
+          # 旧パターン "Secure Local PDF Editor*" は先頭一致のため当たらない。
+          $hwnd = 0
+          $win = $null
+          for ($i = 0; $i -lt 60 -and $hwnd -eq 0; $i++) {
+            Start-Sleep -Seconds 1
+            $win = Get-Process | Where-Object { $_.MainWindowTitle -like "*Secure Local PDF Editor*" } | Select-Object -First 1
+            if ($win) { $hwnd = $win.MainWindowHandle }
+          }
+          if ($hwnd -eq 0) { throw "App window not found within 60 seconds (title '*Secure Local PDF Editor*')" }
+          Write-Host "Found window: $($win.MainWindowTitle)"
+          [Win32]::ShowWindow($hwnd, 3)
+          Start-Sleep -Seconds 5
+          Save-Screenshot "$pwd\screenshot-1.png"
+          Start-Sleep -Seconds 45
+          Save-Screenshot "$pwd\screenshot-2.png"
+          if ($win) { Stop-Process -Id $win.Id -Force -ErrorAction SilentlyContinue }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      - name: Upload screenshot as a build artifact (kept 30 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KinakoPDF-stable-windows-screenshot
+          path: |
+            screenshot-1.png
+            screenshot-2.png
+          retention-days: 30
