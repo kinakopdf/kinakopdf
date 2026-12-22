@@ -41,7 +41,6 @@ from core.accounting_tools import (
     find_pii_candidates,
     insert_signature_image,
     mm_to_pt,
-    pii_redact_image_warnings,
     rename_pdf_file,
     search_pdfs_in_folder,
     suggest_densho_filename,
@@ -724,8 +723,8 @@ def show_pii_dialog(parent):
                   "口座番号は「口座番号」などの表示があるもの、マイナンバーは表示があるものか"
                   "検査用数字が一致するものだけを候補にしています。"
                   "文書情報・注釈・添付ファイルの中の個人情報も候補にします。"
-                  "墨消しする範囲に画像が重なっていると、その画像は丸ごと消えます。"
-                  "領収書などの全面スキャン画像のページでは、内容がほぼ白紙になります。", dlg)
+                  "画像の中の個人情報は、墨消しした範囲の部分だけ白く消します"
+                  "（範囲の外の画像は残ります）。", dlg)
     note.setWordWrap(True)
     layout.addWidget(note)
 
@@ -754,19 +753,6 @@ def show_pii_dialog(parent):
             for c in selections)
         confirm_text = (f"次の {len(selections)} 件を墨消し（物理削除）します。"
                         "保存後は復旧できません。よろしいですか？\n\n" + preview)
-        # 墨消し範囲に画像が重なるページは、画像全体が消えることを事前に知らせる。
-        page_selections = [c for c in selections
-                           if c.get("source") not in ("metadata", "attachment")]
-        try:
-            image_pages = pii_redact_image_warnings(doc, page_selections)
-        except Exception:
-            image_pages = []
-        if image_pages:
-            pages_text = "、".join(f"{p}ページ" for p in image_pages)
-            confirm_text += ("\n\n注意：{}では墨消しする範囲に画像が重なっているため、"
-                             "画像全体が消えます。領収書などの全面スキャン画像のページでは、"
-                             "内容がほぼ白紙になります。保存前の取り消し（Undo）では戻せます。"
-                             .format(pages_text))
         if not _confirm(dlg, "確認", confirm_text):
             return
         try:
@@ -778,6 +764,8 @@ def show_pii_dialog(parent):
             # 文書全体分だけ適用済みになっていた。）
             doc_selections = [c for c in selections
                               if c.get("source") in ("metadata", "attachment")]
+            page_selections = [c for c in selections
+                               if c.get("source") not in ("metadata", "attachment")]
             res = {"redacted": 0, "pages": 0, "metadata_cleaned": 0,
                    "annotations_deleted": 0, "attachments_deleted": 0}
             if page_selections:

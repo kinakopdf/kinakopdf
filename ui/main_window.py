@@ -226,6 +226,7 @@ class MainWindow(QMainWindow):
         self.viewer.escapePressed.connect(self._on_escape_pressed)
 
         self.init_toolbar()
+        self._sync_undo_redo_actions()
         self._direct_region_ocr_ctrl = DirectViewerRegionOCRController(self, self.viewer)
         self.viewer.region_ocr_controller = self._direct_region_ocr_ctrl
         self._apply_initial_geometry()
@@ -476,9 +477,11 @@ class MainWindow(QMainWindow):
 
         act_undo = self.add_action(top_toolbar, "↶ 元に戻す", self.viewer.undo)
         act_undo.setShortcut(QKeySequence.StandardKey.Undo)
+        self.act_undo = act_undo
 
         act_redo = self.add_action(top_toolbar, "↷ やり直し", self.viewer.redo)
         act_redo.setShortcut(QKeySequence.StandardKey.Redo)
+        self.act_redo = act_redo
 
         top_toolbar.addSeparator()
 
@@ -1127,8 +1130,24 @@ class MainWindow(QMainWindow):
                 has_doc = False
         self.act_text_data.setEnabled(has_doc)
 
+    def _sync_undo_redo_actions(self):
+        """「元に戻す」「やり直し」ボタンの有効/無効を、履歴の有無で切り替える。
+        保存時に復旧不可の履歴は消えるため（discard_irreversible_after_save）、
+        保存直後は墨消しだけしか履歴がなければ両方とも無効になる。
+        （ローカル側のボタン連動を採用。origin 側にはなかった）"""
+        if not hasattr(self, "act_undo") or not hasattr(self, "act_redo"):
+            return
+        try:
+            can_undo = bool(self.viewer.history.undo_stack)
+            can_redo = bool(self.viewer.history.redo_stack)
+        except Exception:
+            can_undo = can_redo = False
+        self.act_undo.setEnabled(can_undo)
+        self.act_redo.setEnabled(can_redo)
+
     def update_window_title(self):
         self._sync_text_data_action()
+        self._sync_undo_redo_actions()
         if not self.viewer.current_pdf:
             self.setWindowTitle(APP_NAME)
             return
@@ -3080,6 +3099,8 @@ class MainWindow(QMainWindow):
             # 復旧してしまう）。それより後の操作の Undo は引き続き使える。
             self.viewer.history.discard_irreversible_after_save()
             self.viewer.history.mark_saved()
+            # 保存で履歴が変わるため、ボタンの有効/無効をただちに反映させる。
+            self.update_window_title()
             self._add_recent_file(filepath)
 
             self.setWindowTitle(f"{APP_NAME} - {Path(filepath).name}")
