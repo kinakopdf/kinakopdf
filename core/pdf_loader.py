@@ -82,7 +82,10 @@ def find_pdf_files_in_folder(folder_path: str) -> Tuple[List[str], List[Tuple[st
         except OSError:
             # 途中で消えた・読めないエントリは黙って飛ばす。
             continue
-        pdf_files.append(str(target))
+        # フォルダ内を指すリンクは実ファイルと同じ解決パスになるため、
+        # 同じファイルを二重に結合しないよう重複を除く。
+        if str(target) not in pdf_files:
+            pdf_files.append(str(target))
     pdf_files.sort(key=natural_sort_key)
     return pdf_files, excluded
 
