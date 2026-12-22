@@ -200,7 +200,19 @@ footer p{text-indent:1em;margin:6px 0}
 </div>
 <label class="chk"><input type="checkbox" id="choseiEligible"> 給与収入が850万円を超えていて、次のいずれかにあてはまる（本人が特別障害者／23歳未満の扶養親族がいる／特別障害者である扶養親族・同一生計配偶者がいる）</label>
 <div class="row">
-<label>その他の所得控除<small>障害者控除・寡婦控除・ひとり親控除・勤労学生控除・雑損控除などがある場合、その合計額。所得税と住民税で金額が違う場合は分けて入れてください（住民税側が空欄なら所得税側と同じとして計算します）。</small></label>
+<label>障害者控除<small>本人・配偶者・扶養親族のうち、障害者手帳などを持っている方の人数を入れてください。控除額は自動で計算します。所得税と住民税で金額が違います。</small></label>
+<div class="counts">
+<div class="c"><span>一般障害者（所得税27万円・住民税26万円）</span><input type="number" id="disabIppan" min="0" value="0"></div>
+<div class="c"><span>特別障害者（所得税40万円・住民税30万円）</span><input type="number" id="disabTokubetsu" min="0" value="0"></div>
+<div class="c"><span>同居特別障害者（所得税75万円・住民税53万円）</span><input type="number" id="disabDokyo" min="0" value="0"></div>
+</div>
+</div>
+<p class="desc">※ 本人が特別障害者の場合は、上の「所得金額調整控除」のチェック（給与収入850万円超）もあてはまるか確認してください。</p>
+<label class="chk"><input type="checkbox" id="hitori"> ひとり親控除（所得税35万円・住民税30万円）<span class="small"> — 合計所得が500万円以下で、生計を一にする子がいる場合</span></label>
+<label class="chk"><input type="checkbox" id="kafu"> 寡婦控除（所得税27万円・住民税26万円）<span class="small"> — 合計所得が500万円以下で、夫と死別・離婚した女性の場合（ひとり親控除とは両方使えません）</span></label>
+<label class="chk"><input type="checkbox" id="kinro"> 勤労学生控除（所得税27万円・住民税26万円）<span class="small"> — 学校に通いながら働いている場合</span></label>
+<div class="row">
+<label>その他の所得控除<small>雑損控除など、その他の所得控除がある場合、その合計額。所得税と住民税で金額が違う場合は分けて入れてください（住民税側が空欄なら所得税側と同じとして計算します）。</small></label>
 <div class="inp"><input type="number" id="otherDedIT" min="0" placeholder="所得税分"><span class="unit">円</span></div>
 <div class="inp"><input type="number" id="otherDedRT" min="0" placeholder="住民税分"><span class="unit">円</span></div>
 </div>
@@ -483,6 +495,24 @@ function buildDerived(inp) {
   const fuyoIT = N(inp.fuyoIppan) * 380000 + N(inp.fuyoTokutei) * 630000 + N(inp.fuyoRojin) * 480000 + N(inp.fuyoDokyo) * 580000;
   const fuyoRT = N(inp.fuyoIppan) * 330000 + N(inp.fuyoTokutei) * 450000 + N(inp.fuyoRojin) * 380000 + N(inp.fuyoDokyo) * 450000;
 
+  /* 障害者控除（本人・配偶者・扶養親族の合計人数で数える）
+     一般：所得税27万円・住民税26万円、特別：所得税40万円・住民税30万円、
+     同居特別：所得税75万円・住民税53万円 */
+  const disabIT = N(inp.disabIppan) * 270000 + N(inp.disabTokubetsu) * 400000 + N(inp.disabDokyo) * 750000;
+  const disabRT = N(inp.disabIppan) * 260000 + N(inp.disabTokubetsu) * 300000 + N(inp.disabDokyo) * 530000;
+  /* ひとり親控除：所得税35万円・住民税30万円。合計所得500万円以下が条件。
+     寡婦控除：所得税27万円・住民税26万円。合計所得500万円以下が条件。
+     ひとり親控除と寡婦控除は両方使えないので、ひとり親控除が優先。 */
+  const hitoriOK = !!inp.hitori && totalIncome <= 5000000;
+  const hitoriIT = hitoriOK ? 350000 : 0;
+  const hitoriRT = hitoriOK ? 300000 : 0;
+  const kafuOK = !!inp.kafu && !hitoriOK && totalIncome <= 5000000;
+  const kafuIT = kafuOK ? 270000 : 0;
+  const kafuRT = kafuOK ? 260000 : 0;
+  /* 勤労学生控除：所得税27万円・住民税26万円 */
+  const kinroIT = inp.kinro ? 270000 : 0;
+  const kinroRT = inp.kinro ? 260000 : 0;
+
   /* 保険料控除 */
   const lifeIT = Math.min(120000,
     lifeCategoryIT(inp.lifeNewGen, inp.lifeOldGen) + lifeNewIT(inp.lifeMed) + lifeCategoryIT(inp.lifeNewPen, inp.lifeOldPen));
@@ -498,8 +528,8 @@ function buildDerived(inp) {
   const otherDedRT = inp.otherDedRT === "" || inp.otherDedRT === null || inp.otherDedRT === undefined ? otherDedIT : N(inp.otherDedRT);
 
   const common = N(inp.socialInsurance) + N(inp.ideco) + medical;
-  const dedIT = common + lifeIT + qIT + spouseIT.total + tokIT + fuyoIT + kisoIT + otherDedIT;
-  const dedRT = common + lifeRT + qRT + spouseRT.total + tokRT + fuyoRT + kisoRT + otherDedRT;
+  const dedIT = common + lifeIT + qIT + spouseIT.total + tokIT + fuyoIT + kisoIT + disabIT + hitoriIT + kafuIT + kinroIT + otherDedIT;
+  const dedRT = common + lifeRT + qRT + spouseRT.total + tokRT + fuyoRT + kisoRT + disabRT + hitoriRT + kafuRT + kinroRT + otherDedRT;
 
   /* 人的控除の差額（調整控除・特例割合の判定に使う）
      基礎控除の差額は、実際の控除額の差ではなく法定の一律5万円（地方税法の定め）。
@@ -507,6 +537,7 @@ function buildDerived(inp) {
   const kisoDiff = (kisoIT > 0 || kisoRT > 0) ? 50000 : 0;
   const personalDiff = kisoDiff + (spouseIT.total - spouseRT.total) + (tokIT - tokRT)
     + N(inp.fuyoIppan) * 50000 + N(inp.fuyoTokutei) * 180000 + N(inp.fuyoRojin) * 100000 + N(inp.fuyoDokyo) * 130000
+    + (disabIT - disabRT) + (hitoriIT - hitoriRT) + (kafuIT - kafuRT) + (kinroIT - kinroRT)
     + (otherDedIT - otherDedRT);
   /* 特例控除の割合を決める「人的控除差調整額」＝ 調整控除と同じ差額の合計
      ＋ 所得税の基礎控除が48万円を超える部分（令和8年度住民税から適用の定義） */
@@ -522,6 +553,7 @@ function buildDerived(inp) {
     salaryInc, salaryIncRaw, choseiA: chA, choseiB: chB, choseiTotal,
     pensionInc, ichijiInc, totalIncome, medical,
     spouseIT, spouseRT, tokIT, tokRT, fuyoIT, fuyoRT, lifeIT, lifeRT, qIT, qRT,
+    disabIT, disabRT, hitoriIT, hitoriRT, hitoriOK, kafuIT, kafuRT, kafuOK, kinroIT, kinroRT,
     kisoIT, kisoRT, otherDedIT, otherDedRT, dedIT, dedRT, personalDiff,
     housingPotential, housingRTcapRate, hanteiDiff
   };
@@ -656,6 +688,8 @@ function readInputs() {
     lifeNewPen: val("lifeNewPen"), lifeOldPen: val("lifeOldPen"),
     quake: val("quake"), quakeOldLong: val("quakeOldLong"),
     choseiEligible: $("choseiEligible").checked,
+    disabIppan: val("disabIppan"), disabTokubetsu: val("disabTokubetsu"), disabDokyo: val("disabDokyo"),
+    hitori: $("hitori").checked, kafu: $("kafu").checked, kinro: $("kinro").checked,
     otherDedIT: $("otherDedIT").value === "" ? 0 : N($("otherDedIT").value),
     otherDedRT: $("otherDedRT").value === "" ? "" : N($("otherDedRT").value),
     medicalPaid: val("medicalPaid"), medicalRefund: val("medicalRefund"),
@@ -675,10 +709,11 @@ const SAMPLES = {
 };
 function clearAll() {
   document.querySelectorAll("input[type=number]").forEach(el => { el.value = ""; el.dispatchEvent(new Event("input")); });
-  ["fuyoIppan", "fuyoTokutei", "fuyoRojin", "fuyoDokyo"].forEach(id => { $(id).value = 0; });
+  ["fuyoIppan", "fuyoTokutei", "fuyoRojin", "fuyoDokyo", "disabIppan", "disabTokubetsu", "disabDokyo"].forEach(id => { $(id).value = 0; });
   document.querySelector('input[name="hasSpouse"][value="no"]').checked = true;
   $("spouseElderly").checked = false;
   $("choseiEligible").checked = false;
+  $("hitori").checked = false; $("kafu").checked = false; $("kinro").checked = false;
   $("housingDirectChk").checked = false; $("housingDirectWrap").style.display = "none";
   document.querySelector('input[name="method"][value="kakutei"]').checked = true;
   syncSpouse();
@@ -800,6 +835,10 @@ $("calcBtn").addEventListener("click", () => {
   html += drow(der.spouseIT.label === der.spouseRT.label ? der.spouseIT.label : "配偶者控除・配偶者特別控除", der.spouseIT.total, der.spouseRT.total);
   html += drow("特定親族特別控除", der.tokIT, der.tokRT);
   html += drow("扶養控除", der.fuyoIT, der.fuyoRT);
+  if (der.disabIT || der.disabRT) html += drow("障害者控除", der.disabIT, der.disabRT);
+  if (der.hitoriIT || der.hitoriRT) html += drow("ひとり親控除", der.hitoriIT, der.hitoriRT);
+  if (der.kafuIT || der.kafuRT) html += drow("寡婦控除", der.kafuIT, der.kafuRT);
+  if (der.kinroIT || der.kinroRT) html += drow("勤労学生控除", der.kinroIT, der.kinroRT);
   html += drow("基礎控除", der.kisoIT, der.kisoRT);
   if (der.otherDedIT || der.otherDedRT) html += drow("その他の所得控除", der.otherDedIT, der.otherDedRT);
   html += "<tr class='total'><td>所得控除の合計</td><td>" + fmt(der.dedIT) + " 円</td><td>" + fmt(der.dedRT) + " 円</td></tr>";
@@ -824,6 +863,15 @@ $("calcBtn").addEventListener("click", () => {
     notes.push("地震保険料控除（所得税）＝ 地震保険料の支払額 " + fmt(N(inp.quake)) + " 円（上限50,000円）＋ 旧長期損害保険料の控除額（支払額が10,000円以下は全額、20,000円以下は×1/2＋5,000円、それを超えると15,000円）。合計の上限50,000円で、控除額は " + fmt(der.qIT) + " 円");
     notes.push("地震保険料控除（住民税）＝ 地震保険料の支払額×1/2（上限25,000円）＋ 旧長期損害保険料の控除額（支払額が5,000円以下は全額、15,000円以下は×1/2＋2,500円、それを超えると10,000円）。合計の上限25,000円で、控除額は " + fmt(der.qRT) + " 円");
   }
+  if (der.disabIT > 0 || der.disabRT > 0) {
+    notes.push("障害者控除 ＝ 一般障害者 " + N(inp.disabIppan) + "人 × 27万円（住民税26万円）＋ 特別障害者 " + N(inp.disabTokubetsu) + "人 × 40万円（住民税30万円）＋ 同居特別障害者 " + N(inp.disabDokyo) + "人 × 75万円（住民税53万円）＝ 所得税 " + fmt(der.disabIT) + " 円・住民税 " + fmt(der.disabRT) + " 円");
+  }
+  if (der.hitoriIT > 0) notes.push("ひとり親控除 ＝ 所得税35万円・住民税30万円（合計所得500万円以下の場合のみ）");
+  else if (inp.hitori) notes.push("ひとり親控除は、合計所得が500万円を超えているため対象外です（合計所得 " + fmt(der.totalIncome) + " 円）");
+  if (der.kafuIT > 0) notes.push("寡婦控除 ＝ 所得税27万円・住民税26万円（合計所得500万円以下の場合のみ）");
+  else if (inp.kafu && !der.hitoriOK) notes.push("寡婦控除は、合計所得が500万円を超えているため対象外です（合計所得 " + fmt(der.totalIncome) + " 円）");
+  if (inp.hitori && inp.kafu && der.hitoriOK) notes.push("ひとり親控除と寡婦控除は両方使えないため、ひとり親控除だけを計算に入れています");
+  if (der.kinroIT > 0) notes.push("勤労学生控除 ＝ 所得税27万円・住民税26万円");
   notes.push("基礎控除の決まり方：所得税（令和8年分）は合計所得金額で段階的に変わり、489万円以下で104万円、655万円以下で67万円、1,000万円以下で62万円、2,350万円以下で62万円、2,400万円以下で48万円、2,450万円以下で32万円、2,500万円以下で16万円、それを超えると0円。住民税は2,400万円以下で43万円、2,450万円以下で29万円、2,500万円以下で15万円、それを超えると0円。あなたの合計所得金額は " + fmt(der.totalIncome) + " 円 → 所得税 " + fmt(der.kisoIT) + " 円・住民税 " + fmt(der.kisoRT) + " 円");
   for (const t of notes) html += "<p class='small'>" + t + "</p>";
   html += "<p class='small'>医療費控除 ＝ 支払った医療費 " + fmt(N(inp.medicalPaid)) + " 円 － 補てん額 " + fmt(N(inp.medicalRefund)) + " 円 － 足切り額 " + fmt(Math.min(100000, Math.floor(der.totalIncome * 0.05))) + " 円（10万円と総所得金額等の5%のうち小さい方）。</p>";
