@@ -35,6 +35,11 @@ from core.geometry import FITZ_LOCK, normalize_page_rotation
 
 # 画像検出で描画する横幅（px）。小さいほど速く、大きいほど精密。
 _IMAGE_TARGET_WIDTH = 640
+# 画像検出で描画する高さの上限（px）。幅だけの制限では縦長ページで
+# 高さが無制限に伸び、10×3600pt で 640×230400px（約147MB）、
+# 10×14400pt で 640×921600px（約590MB）の pixmap になっていた
+# （監査 A-1）。幅・高さとも 640px に収める。
+_IMAGE_TARGET_HEIGHT = 640
 # 画像検出の探索範囲（度）と刻み。
 _IMAGE_SEARCH_RANGE = 5.0
 _IMAGE_COARSE_STEP = 0.25
@@ -119,7 +124,8 @@ def _ink_points(page):
     rect = page.rect
     if rect.width <= 0 or rect.height <= 0:
         return []
-    zoom = _IMAGE_TARGET_WIDTH / rect.width
+    zoom = min(_IMAGE_TARGET_WIDTH / rect.width,
+               _IMAGE_TARGET_HEIGHT / rect.height)
     with FITZ_LOCK:
         pix = page.get_pixmap(
             matrix=fitz.Matrix(zoom, zoom),

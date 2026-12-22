@@ -79,6 +79,48 @@ class _DocTestBase(unittest.TestCase):
         return doc
 
 
+class TestInkPointsTallPage(_DocTestBase):
+    """縦長ページで _ink_points が巨大な pixmap を作らないこと（監査 A-1）。
+
+    修正前は幅だけ 640px に制限され、10×3600pt のページで
+    640×230400px（約147MB）の pixmap を描画していた。
+    """
+
+    def test_tall_page_pixmap_height_is_capped(self):
+        from core.deskew import _IMAGE_TARGET_HEIGHT, _ink_points
+
+        doc = fitz.open()
+        try:
+            page = doc.new_page(width=10, height=3600)
+            # 全面にインクを置く（縦長の帯）
+            page.draw_rect(fitz.Rect(1, 0, 9, 3600), color=(0, 0, 0),
+                           fill=(0, 0, 0))
+            pts = _ink_points(page)
+            self.assertTrue(pts)
+            max_y = max(y for _, y in pts)
+            self.assertLessEqual(max_y, _IMAGE_TARGET_HEIGHT)
+        finally:
+            doc.close()
+
+    def test_tall_page_skew_detection_stays_fast(self):
+        # 修正前は _ink_points だけで 11 秒以上かかっていた。検出全体が
+        # 数秒以内に終わることを確認する（重い確保をしない軽い検証）。
+        import time
+
+        from core.deskew import detect_skew_from_image
+
+        doc = fitz.open()
+        try:
+            page = doc.new_page(width=10, height=3600)
+            page.draw_rect(fitz.Rect(1, 0, 9, 3600), color=(0, 0, 0),
+                           fill=(0, 0, 0))
+            start = time.monotonic()
+            detect_skew_from_image(page)
+            self.assertLess(time.monotonic() - start, 5.0)
+        finally:
+            doc.close()
+
+
 class TestDetectSkewFromText(_DocTestBase):
     def test_detect_positive(self):
         from core.deskew import detect_skew_from_text
