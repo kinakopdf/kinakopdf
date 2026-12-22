@@ -26,12 +26,11 @@ from core.geometry import (
     view_point_to_raw_pdf_from_geom,
     view_rect_to_raw_rect,
 )
-from core.ocr_engine import run_ocr_on_qimage
-from ui.ocr_model_confirm import confirm_model_download
 from core.ocr_cleaner import (
     _DOT_LIKE_CHARS,
     clean_scanned_qimage,
     normalize_strict_numeric_text,
+    run_windows_ocr_on_qimage,
     OCR_TEXT_MARKER_RGB,
     OCR_TEXT_MARKER_SRGB_INTS,
 )
@@ -364,7 +363,6 @@ class _RegionOcrWorker(QRunnable):
         remove_lines: bool,
         numeric_only: bool,
         cancel_event: threading.Event,
-        download_confirmed: bool = False,
     ):
         super().__init__()
         self.raw_qimg = raw_qimg.copy()
@@ -373,7 +371,6 @@ class _RegionOcrWorker(QRunnable):
         self.remove_lines = remove_lines
         self.numeric_only = numeric_only
         self.cancel_event = cancel_event
-        self.download_confirmed = download_confirmed
         self.signals = _RegionOcrWorkerSignals()
 
     def run(self):
@@ -390,12 +387,11 @@ class _RegionOcrWorker(QRunnable):
             if self.cancel_event.is_set():
                 self.signals.finished.emit([], 1.0, 0, 0, "", True)
                 return
-            chunks = run_ocr_on_qimage(
+            chunks = run_windows_ocr_on_qimage(
                 proc_img,
                 fix_numeric=True,
                 cancel_event=self.cancel_event,
                 numeric_only=self.numeric_only,
-                download_confirmed=self.download_confirmed,
             ) or []
 
             if not chunks and not self.cancel_event.is_set():
@@ -406,12 +402,11 @@ class _RegionOcrWorker(QRunnable):
                     remove_lines=False,
                 )
                 if not self.cancel_event.is_set():
-                    alt_chunks = run_ocr_on_qimage(
+                    alt_chunks = run_windows_ocr_on_qimage(
                         alt_img,
                         fix_numeric=True,
                         cancel_event=self.cancel_event,
                         numeric_only=self.numeric_only,
-                        download_confirmed=self.download_confirmed,
                     ) or []
                     if alt_chunks:
                         chunks = alt_chunks
@@ -697,13 +692,6 @@ class DirectViewerRegionOCRController(QObject):
         if view_rect is None or view_rect.is_empty:
             return
 
-        # モデルが不足していると、このまま run_ocr_on_qimage を呼ぶと
-        # 確認なしで約151MBのダウンロードが始まる迂回路だった（監査 B-2）。
-        # OCRダイアログと同じ確認を先に出し、断られたら始めない。
-        if not confirm_model_download(self.main_window):
-            self.toast.show_result("（範囲OCRを中止しました）", "範囲OCR中止")
-            return
-
         self._cancel_running_ocr()
         numeric_only = self.toast.chk_numeric.isChecked()
         # 通常モードと完全に同じDPIで切り出すことで、通常モードで認識できた「、」を確実に再現する
@@ -774,7 +762,7 @@ class DirectViewerRegionOCRController(QObject):
         }
 
         mode_label = "⏳ 範囲OCR [数字特化] 解析中..." if numeric_only else "⏳ 範囲OCR解析中..."
-        self.toast.show_result("NDLOCR-Liteで選択範囲を解析しています...", mode_label)
+        self.toast.show_result("Windows標準OCRで選択範囲を解析しています...", mode_label)
         worker = _RegionOcrWorker(
             raw_qimg=qimg,
             clean_color=self.toast.chk_clean.isChecked(),
@@ -782,9 +770,6 @@ class DirectViewerRegionOCRController(QObject):
             remove_lines=self.toast.chk_lines.isChecked(),
             numeric_only=numeric_only,
             cancel_event=self._cancel_event,
-            # 確認ダイアログは上で済ませてある。承認済みであることを
-            # ワーカーへ渡す（_ensure_engine の安全網が承認なしの取得を止める）。
-            download_confirmed=True,
         )
         worker.signals.finished.connect(
             self._on_async_ocr_finished, Qt.ConnectionType.QueuedConnection
