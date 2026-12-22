@@ -292,6 +292,80 @@ class TestScrollDisplay(unittest.TestCase):
         finally:
             doc.close()
 
+    def test_scroll_search_collect_many_hits_is_fast(self):
+        # 監査 B-3 再監査の再現：20ページ×1000件（20000件）の検索で、
+        # ヒット収集が二乗コストだったため約66秒かかっていた。
+        # 重複除去の空間グリッド化で数秒以内になること。
+        # （時間の上限はゆるめに取り、CIでのばらつきに備える）
+        import time
+
+        doc = _make_many_hits_doc(pages=20, per_page=1000)
+        try:
+            self.viewer.load_pdf(doc, 0, fit_view=False)
+            self._app.processEvents()
+            t0 = time.perf_counter()
+            results = self.viewer._collect_search_matches("test")
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(len(results), 20000)
+            self.assertLess(elapsed, 10.0)
+        finally:
+            doc.close()
+
+    def test_search_hit_dedupe_index_matches_brute_force(self):
+        # 重複除去の空間グリッドが、全走査の any(intersects) と同じ
+        # 判定を返すこと。重複の意味（面積をもって重なる矩形を
+        # 同じヒットとみなす）を変えていないことの確認。
+        import random
+
+        from ui.pdf_viewer import _SearchHitDedupeIndex
+
+        rng = random.Random(20261222)
+        rects = []
+        for _ in range(300):
+            x0 = rng.uniform(0, 550)
+            y0 = rng.uniform(0, 800)
+            rects.append(
+                fitz.Rect(x0, y0, x0 + rng.uniform(2, 60), y0 + rng.uniform(2, 30))
+            )
+        # セル境界（32の倍数）に接する矩形も混ぜる
+        rects.append(fitz.Rect(64.0, 64.0, 96.0, 80.0))
+        rects.append(fitz.Rect(96.0, 64.0, 128.0, 80.0))
+        rects.append(fitz.Rect(0.0, 0.0, 32.0, 32.0))
+        rects.append(fitz.Rect(32.0, 0.0, 64.0, 32.0))
+        index = _SearchHitDedupeIndex()
+        for r in rects:
+            index.add(r)
+        queries = []
+        for _ in range(300):
+            x0 = rng.uniform(0, 550)
+            y0 = rng.uniform(0, 800)
+            queries.append(
+                fitz.Rect(x0, y0, x0 + rng.uniform(2, 60), y0 + rng.uniform(2, 30))
+            )
+        queries.append(fitz.Rect(96.0, 64.0, 100.0, 70.0))
+        queries.append(fitz.Rect(64.0, 96.0, 96.0, 128.0))
+        for q in queries:
+            expected = any(r.intersects(q) for r in rects)
+            self.assertEqual(index.intersects_any(q), expected, f"intersects_any {q}")
+            self.assertEqual(
+                index.intersects_any_coords(q.x0, q.y0, q.x1, q.y1),
+                expected,
+                f"intersects_any_coords {q}",
+            )
+
+    def test_scroll_search_highlight_cache_invalidated_on_structure_change(self):
+        # ハイライト描画のキャッシュ鍵にページ構成の署名が入っていること。
+        # 署名が変われば、見えているページが同じでも描き直す。
+        self.viewer.set_scroll_mode(True)
+        self.viewer.perform_text_search("page")
+        self._app.processEvents()
+        first_group = self.viewer.search_highlight_group
+        self.assertIsNotNone(first_group)
+        self.viewer._scroll_signature = ("changed",)
+        self.viewer._update_search_highlight_items()
+        self.assertIsNotNone(self.viewer.search_highlight_group)
+        self.assertIsNot(self.viewer.search_highlight_group, first_group)
+
     def test_scroll_go_to_search_result_keeps_scroll_mode(self):
         self.viewer.set_scroll_mode(True)
         self.viewer.perform_text_search("page")
