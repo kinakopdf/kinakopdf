@@ -31,6 +31,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QStyle,
     QToolBar,
@@ -78,7 +79,12 @@ from core.geometry import (
     register_as_windows_pdf_handler,
 )
 from core.pdf_engine import PDFDocumentManager
-from core.pdf_loader import load_folder_as_merged_document
+from core.pdf_loader import (
+    FolderLoadCancelled,
+    FolderLoadLimitError,
+    FolderNotReadableError,
+    load_folder_as_merged_document,
+)
 from core.text_tools import (
     extract_page_spans,
     extract_page_texts,
@@ -112,6 +118,10 @@ class MainWindow(QMainWindow):
         self._initial_positioned = False
         self._active_reader = None
         self._active_reader_closed_handler = None
+        # フォルダ一括読み込みの実行中フラグと、読み込み中に届いた分の待ち行列
+        # （複数フォルダの同時ドロップを順に処理するため）
+        self._folder_load_active = False
+        self._pending_folder_dirs = []
         # 全画面見開きの表紙の有無・綴じ方向（保存された設定を引き継ぐ）
         self._reader_store = ReaderStore()
         _reader_prefs = self._reader_store.get_prefs()
@@ -2582,7 +2592,25 @@ class MainWindow(QMainWindow):
         """指定フォルダ内の複数PDFをまとめて1つの本として開く。
 
         フォルダ選択ダイアログと、画面へのフォルダのドラッグ＆ドロップの
-        共通の入口。
+        共通の入口。読み込み中にもう1件来た場合は、終わってから順に処理する。
+        """
+        if self._folder_load_active:
+            self._pending_folder_dirs.append(folder_dir)
+            return
+        self._folder_load_active = True
+        try:
+            self._load_folder_as_book_impl(folder_dir)
+        finally:
+            self._folder_load_active = False
+            if self._pending_folder_dirs:
+                next_dir = self._pending_folder_dirs.pop(0)
+                QTimer.singleShot(0, lambda d=next_dir: self._load_folder_as_book(d))
+
+    def _load_folder_as_book_impl(self, folder_dir):
+        """フォルダ一括読み込みの本体（進捗表示・キャンセル付き）。
+
+        読み込み中の権限エラー・上限超過はここで受け止めて表示する。
+        未処理のままイベントループへ例外を逃がさないこと。
         """
 
         def _password_callback(fname):
@@ -2595,29 +2623,62 @@ class MainWindow(QMainWindow):
             finally:
                 QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
 
+        # 進捗ダイアログ：500ms以上かかる読み込みでのみ表示され、
+        # キャンセルボタンで中断できる。読み込みは同期実行のままだが、
+        # ファイルごとに進捗を更新するため画面は固まったままにならない。
+        progress = QProgressDialog("フォルダを読み込んでいます…", "キャンセル", 0, 0, self)
+        progress.setWindowTitle("フォルダ読込")
+        progress.setMinimumDuration(500)
+        progress.setModal(True)
+        progress.setAutoClose(False)
+
+        def _progress(done, total, pages):
+            progress.setMaximum(total)
+            progress.setValue(done)
+            return not progress.wasCanceled()
+
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             result = load_folder_as_merged_document(
                 folder_dir,
                 password_callback=_password_callback,
+                progress_callback=_progress,
             )
+        except FolderLoadCancelled:
+            return
+        except (FolderNotReadableError, FolderLoadLimitError) as exc:
+            QMessageBox.warning(self, "フォルダ読込", str(exc))
+            return
+        except Exception as exc:
+            logger.debug("Folder load failed: %s", folder_dir, exc_info=True)
+            QMessageBox.critical(self, "フォルダ読込", f"フォルダを読み込めませんでした。\n{exc}")
+            return
         finally:
             QApplication.restoreOverrideCursor()
+            progress.close()
         merged_doc = result[0]
         manifest = result[1]
         # Coordinated contract: core returns (doc, manifest, skipped);
         # older core still returns a 2-tuple, so tolerate both.
         skipped = list(result[2]) if len(result) > 2 else []
 
+        def _fmt_skipped(item):
+            if isinstance(item, (tuple, list)):
+                return f"・{item[0]}: {item[1]}" if len(item) > 1 else f"・{item[0]}"
+            return f"・{item}"
+
         if merged_doc is None:
-            QMessageBox.warning(self, "エラー", "フォルダ内に読み込み可能なPDFが見つかりませんでした。")
+            detail = ""
+            if skipped:
+                shown = "\n".join(_fmt_skipped(s) for s in skipped[:10])
+                extra = f"\n他 {len(skipped) - 10} 件" if len(skipped) > 10 else ""
+                detail = f"\n{shown}{extra}"
+            QMessageBox.warning(
+                self, "エラー", f"フォルダ内に読み込み可能なPDFが見つかりませんでした。{detail}"
+            )
             return
 
         if skipped:
-            def _fmt_skipped(item):
-                if isinstance(item, (tuple, list)):
-                    return f"・{item[0]}: {item[1]}" if len(item) > 1 else f"・{item[0]}"
-                return f"・{item}"
             shown = "\n".join(_fmt_skipped(s) for s in skipped[:10])
             extra = f"\n他 {len(skipped) - 10} 件" if len(skipped) > 10 else ""
             QMessageBox.warning(
