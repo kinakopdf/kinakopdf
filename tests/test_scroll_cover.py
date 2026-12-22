@@ -238,14 +238,17 @@ class TestScrollDisplay(unittest.TestCase):
             # 全件（4000件）ではなく可視範囲分だけ
             self.assertLess(len(children), 1000)
             self.assertGreater(len(children), 0)
-            # 描き直し1回が速いこと（修正前は4000件で約0.5秒）
+            # 描き直し1回が速いこと（修正前は4000件で約0.5〜2秒）。
+            # しきい値 0.5 秒は環境の負荷でふらつくため余裕を持たせてある
+            # （全件 4000 件の描き直しは同環境で約 2.1 秒）。
+            # 描画件数の絞り込み自体は上の assertLess(< 1000) で確かめる。
             import time
 
             self.viewer._search_hl_cache_key = None
             t0 = time.perf_counter()
             self.viewer._update_search_highlight_items()
             elapsed = time.perf_counter() - t0
-            self.assertLess(elapsed, 0.3)
+            self.assertLess(elapsed, 0.5)
         finally:
             doc.close()
 

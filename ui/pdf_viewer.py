@@ -1104,11 +1104,14 @@ class PDFViewer(QGraphicsView):
         if self.scroll_mode:
             # スクロール表示では見えているページ分だけスクロール座標で描く。
             # 全件描くと数千件のヒットで移動のたびに固まる（監査 B-3）。
+            # ページ形状の取得はページ単位で使い回す（1件ずつ取ると
+            # 400件で約0.5秒かかる）。
+            geom_cache = {}
             for i, entry in enumerate(self.search_results):
                 if entry["page_idx"] not in visible_pages:
                     continue
                 s_rect = self._scroll_scene_rect_for_raw_rect(
-                    entry["page_idx"], entry["raw_rect"]
+                    entry["page_idx"], entry["raw_rect"], geom_cache
                 )
                 if s_rect is None:
                     continue
@@ -2026,12 +2029,27 @@ class PDFViewer(QGraphicsView):
                 page.rotation % 360,
             )
 
-    def _scroll_scene_rect_for_raw_rect(self, page_idx: int, raw_rect) -> Optional[QRectF]:
-        """PDFの raw 矩形をスクロール表示のシーン座標へ変換する。"""
+    def _scroll_scene_rect_for_raw_rect(
+        self, page_idx: int, raw_rect, geom_cache=None
+    ) -> Optional[QRectF]:
+        """PDFの raw 矩形をスクロール表示のシーン座標へ変換する。
+
+        geom_cache を渡すと、ページごとの形状（mediabox 等の取得は
+        1件あたり約1msかかる）をページ単位で使い回す。検索ハイライトの
+        描き直しでは同じページのヒットが何百件も並ぶため、件数分の
+        形状取得を避ける（監査 B-3 の描き直し高速化）。
+        """
         rect = self._scroll_page_rects.get(page_idx)
         if rect is None or not self.current_pdf:
             return None
-        fitz_rect, crop_rect, rot = self._scroll_page_geometry(page_idx)
+        if geom_cache is not None:
+            geom = geom_cache.get(page_idx)
+            if geom is None:
+                geom = self._scroll_page_geometry(page_idx)
+                geom_cache[page_idx] = geom
+            fitz_rect, crop_rect, rot = geom
+        else:
+            fitz_rect, crop_rect, rot = self._scroll_page_geometry(page_idx)
         if fitz_rect.width <= 0 or fitz_rect.height <= 0:
             return None
         vr = raw_rect_to_view_rect_from_geom(
@@ -2045,11 +2063,20 @@ class PDFViewer(QGraphicsView):
             vr.height * scale,
         )
 
-    def _scroll_scene_point_to_raw(self, page_idx: int, scene_pos) -> fitz.Point:
-        """スクロール表示のシーン座標を、そのページの raw 座標へ変換する。"""
+    def _scroll_scene_point_to_raw(
+        self, page_idx: int, scene_pos
+    ) -> Optional[fitz.Point]:
+        """スクロール表示のシーン座標を、そのページの raw 座標へ変換する。
+
+        ページの幅・高さが 0 の変則的なページでは変換できないため
+        None を返す（ゼロ除算ガード。監査 U5 低）。"""
         rect = self._scroll_page_rects[page_idx]
         fitz_rect, crop_rect, rot = self._scroll_page_geometry(page_idx)
+        if fitz_rect.width <= 0 or fitz_rect.height <= 0:
+            return None
         scale = rect.width() / fitz_rect.width
+        if scale == 0:
+            return None
         vx = fitz_rect.x0 + (scene_pos.x() - rect.x()) / scale
         vy = fitz_rect.y0 + (scene_pos.y() - rect.y()) / scale
         return view_point_to_raw_pdf_from_geom(
@@ -2073,6 +2100,8 @@ class PDFViewer(QGraphicsView):
                 continue
             p0 = self._scroll_scene_point_to_raw(page_idx, inter.topLeft())
             p1 = self._scroll_scene_point_to_raw(page_idx, inter.bottomRight())
+            if p0 is None or p1 is None:
+                continue
             raw_rect = fitz.Rect(p0.x, p0.y, p1.x, p1.y)
             raw_rect.normalize()
             if raw_rect.is_empty or raw_rect.width <= 0.5 or raw_rect.height <= 0.5:
@@ -2105,6 +2134,8 @@ class PDFViewer(QGraphicsView):
         if page_rect is None or not page_rect.contains(scene_pos):
             return False
         raw_pt = self._scroll_scene_point_to_raw(page_idx, scene_pos)
+        if raw_pt is None:
+            return False
         ann_list = self.page_annotations.get(page_idx, [])
         hl_idx, _ = find_highlight_annotation_at_point(
             ann_list, raw_pt, padding=1.5
@@ -4099,7 +4130,12 @@ class PDFViewer(QGraphicsView):
             # ページを選び、ダブルクリックで1ページ表示に戻る。
             # マーカーモードのときだけは、この表示のままマーカーを引ける
             # （Shift+左クリック／右クリックで、その位置のマーカーを消去）。
-            if self.mode == "highlight":
+            # ただし Space+左ドラッグはパン操作（1ページ表示の Space+左と
+            # 同じ約束）にして、マーカーモードでも左ドラッグで画面を
+            # 動かせるようにする（監査 U5 低）。
+            if self.mode == "highlight" and not (
+                event.button() == Qt.MouseButton.LeftButton and self._space_pressed
+            ):
                 scene_pos = self.mapToScene(event.position().toPoint())
                 if event.button() == Qt.MouseButton.LeftButton:
                     if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
