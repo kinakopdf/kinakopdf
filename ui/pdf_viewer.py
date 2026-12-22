@@ -130,7 +130,6 @@ from core.geometry import (
     get_effective_cropbox,
     get_preview_font_family,
     raw_pdf_to_view_point_from_geom,
-    raw_rect_to_view_rect,
     raw_rect_to_view_rect_from_geom,
     srgb_int_to_rgb_tuple,
     text_annotation_rotation,
@@ -256,6 +255,66 @@ class CrispPagePixmapItem(QGraphicsRectItem):
             QRectF(0.0, 0.0, float(self._pixmap.width()), float(self._pixmap.height())),
         )
         painter.restore()
+
+
+class _SearchHitDedupeIndex:
+    """検索ヒットの重複除去のための空間グリッド。
+
+    rawdict 由来のヒットが search_for 由来のヒットと重なっていないか
+    調べるとき、既存の矩形を全部走査するとページ内ヒット数に対して
+    二乗のコストになる（監査 B-3 再監査：20000件の収集で約66秒）。
+    矩形をセルに振り分けておき、問い合わせ矩形と重なるセルにある
+    矩形だけを intersects で調べることで、ほぼ線形にする。
+
+    判定そのものは fitz.Rect.intersects に任せるため、重複の意味
+    （面積をもって重なる矩形を同じヒットとみなす）は変わらない。
+    面積をもって重なる矩形同士は必ず同じセルを共有するので、
+    グリッドで見落とすことはない。セル境界に接するだけの矩形は
+    intersects が False を返すため、余白（_EPS）は念のためのもの。
+    """
+
+    _CELL = 32.0
+    _EPS = 1e-3
+
+    def __init__(self):
+        self._cells = {}
+
+    def _cell_keys_for(self, x0, y0, x1, y1):
+        cx0 = int(math.floor((x0 - self._EPS) / self._CELL))
+        cx1 = int(math.floor((x1 + self._EPS) / self._CELL))
+        cy0 = int(math.floor((y0 - self._EPS) / self._CELL))
+        cy1 = int(math.floor((y1 + self._EPS) / self._CELL))
+        for cx in range(cx0, cx1 + 1):
+            for cy in range(cy0, cy1 + 1):
+                yield (cx, cy)
+
+    def _cell_keys(self, r):
+        return self._cell_keys_for(r.x0, r.y0, r.x1, r.y1)
+
+    def add(self, r):
+        for key in self._cell_keys(r):
+            self._cells.setdefault(key, []).append(r)
+
+    def intersects_any(self, r):
+        return self.intersects_any_coords(r.x0, r.y0, r.x1, r.y1)
+
+    def intersects_any_coords(self, x0, y0, x1, y1):
+        """intersects_any と同じ判定を素の数値で行う。
+
+        fitz.Rect.intersects の呼び出しは1回あたり約15µsかかるため、
+        ヒット数が多いとここだけで数秒になる。面積をもって重なる
+        こと（辺で接するだけでは False）と等価な数値比較にする。
+        問い合わせる矩形と入っている矩形が空でないことが前提。
+        """
+        seen = set()
+        for key in self._cell_keys_for(x0, y0, x1, y1):
+            for other in self._cells.get(key, ()):
+                if id(other) in seen:
+                    continue
+                seen.add(id(other))
+                if other.x0 < x1 and x0 < other.x1 and other.y0 < y1 and y0 < other.y1:
+                    return True
+        return False
 
 
 class PDFViewer(QGraphicsView):
@@ -693,6 +752,15 @@ class PDFViewer(QGraphicsView):
         for p_idx in range(len(self.current_pdf)):
             page = self.current_pdf[p_idx]
             effective_crop = get_effective_cropbox(page)
+            # cropbox の数値。ヒットごとの中心判定・切り取り・並べ替え鍵は
+            # 素の数値で行う（fitz.Rect/Point の生成や contains・& の
+            # 呼び出しは1件あたり数µsでも 20000件で秒単位になるため）。
+            _cx0, _cy0, _cx1, _cy1 = (
+                effective_crop.x0,
+                effective_crop.y0,
+                effective_crop.x1,
+                effective_crop.y1,
+            )
             ann_list = self.page_annotations.get(p_idx, [])
 
             erased_rects = collect_text_only_redact_raw_rects(ann_list)
@@ -711,20 +779,30 @@ class PDFViewer(QGraphicsView):
             # 座標で返る。raw 座標へは cropbox の原点を足すだけでよい
             # （view_rect_to_raw_rect を使うと回転ページで二重に回転してしまう）。
             for vr in hit_rects:
-                raw_r = fitz.Rect(
-                    vr.x0 + effective_crop.x0,
-                    vr.y0 + effective_crop.y0,
-                    vr.x1 + effective_crop.x0,
-                    vr.y1 + effective_crop.y0,
-                )
-                center = fitz.Point((raw_r.x0 + raw_r.x1) / 2.0, (raw_r.y0 + raw_r.y1) / 2.0)
-                if not effective_crop.contains(center):
+                rx0 = vr.x0 + _cx0
+                ry0 = vr.y0 + _cy0
+                rx1 = vr.x1 + _cx0
+                ry1 = vr.y1 + _cy0
+                mcx = (rx0 + rx1) / 2.0
+                mcy = (ry0 + ry1) / 2.0
+                if not (_cx0 <= mcx <= _cx1 and _cy0 <= mcy <= _cy1):
                     continue
-                if is_rect_substantially_erased(raw_r, erased_rects):
+                if erased_rects and is_rect_substantially_erased(
+                    fitz.Rect(rx0, ry0, rx1, ry1), erased_rects
+                ):
                     continue
-                clipped_r = raw_r & effective_crop
-                if not clipped_r.is_empty:
-                    page_matches_raw.append(clipped_r)
+                clx0 = rx0 if rx0 > _cx0 else _cx0
+                cly0 = ry0 if ry0 > _cy0 else _cy0
+                clx1 = rx1 if rx1 < _cx1 else _cx1
+                cly1 = ry1 if ry1 < _cy1 else _cy1
+                if clx1 > clx0 and cly1 > cly0:
+                    page_matches_raw.append(fitz.Rect(clx0, cly0, clx1, cly1))
+
+            # 重複除去の空間グリッド。search_for 由来のヒットを先に入れておく。
+            # rawdict 由来のヒットはここで重なりを調べ、通ったものだけ追加する。
+            dedupe = _SearchHitDedupeIndex()
+            for r in page_matches_raw:
+                dedupe.add(r)
 
             try:
                 raw_dict = page.get_text("rawdict")
@@ -740,7 +818,10 @@ class PDFViewer(QGraphicsView):
                         for ch in span.get("chars", []):
                             c_str = ch.get("c", "")
                             if c_str:
-                                line_chars.append((c_str, fitz.Rect(ch.get("bbox", (0, 0, 0, 0)))))
+                                # bbox は数値のタプルのまま持つ（fitz.Rect を
+                                # 文字ごとに作ると 10万字で秒単位になるため）。
+                                # Rect が要るのは検索語に当たった文字だけ。
+                                line_chars.append((c_str, ch.get("bbox", (0, 0, 0, 0))))
                     if not line_chars:
                         continue
 
@@ -764,25 +845,47 @@ class PDFViewer(QGraphicsView):
                             break
                         c_start = char_map[found]
                         c_end = char_map[min(len(char_map) - 1, found + q_len - 1)]
-                        vr = fitz.Rect(line_chars[c_start][1])
+                        # 文字矩形の和集合。fitz.Rect の |= は1回ごとに
+                        # 新しい Rect を作るため、数値で最小・最大を取る。
+                        b0 = line_chars[c_start][1]
+                        vx0, vy0, vx1, vy1 = b0[0], b0[1], b0[2], b0[3]
                         for k in range(c_start + 1, c_end + 1):
-                            vr |= line_chars[k][1]
+                            b = line_chars[k][1]
+                            if b[0] < vx0:
+                                vx0 = b[0]
+                            if b[1] < vy0:
+                                vy0 = b[1]
+                            if b[2] > vx1:
+                                vx1 = b[2]
+                            if b[3] > vy1:
+                                vy1 = b[3]
 
                         # 文字矩形も未回転・cropbox基準の座標なので、
                         # search_for と同じく原点を足して raw 座標にする
-                        raw_r = fitz.Rect(
-                            vr.x0 + effective_crop.x0,
-                            vr.y0 + effective_crop.y0,
-                            vr.x1 + effective_crop.x0,
-                            vr.y1 + effective_crop.y0,
-                        )
-                        center = fitz.Point((raw_r.x0 + raw_r.x1) / 2.0, (raw_r.y0 + raw_r.y1) / 2.0)
-                        if effective_crop.contains(center) and not is_rect_substantially_erased(raw_r, erased_rects):
-                            clipped_r = raw_r & effective_crop
-                            if not clipped_r.is_empty and not any(
-                                existing.intersects(clipped_r) for existing in page_matches_raw
+                        rx0 = vx0 + _cx0
+                        ry0 = vy0 + _cy0
+                        rx1 = vx1 + _cx0
+                        ry1 = vy1 + _cy0
+                        mcx = (rx0 + rx1) / 2.0
+                        mcy = (ry0 + ry1) / 2.0
+                        keep = _cx0 <= mcx <= _cx1 and _cy0 <= mcy <= _cy1
+                        if keep and erased_rects and is_rect_substantially_erased(
+                            fitz.Rect(rx0, ry0, rx1, ry1), erased_rects
+                        ):
+                            keep = False
+                        if keep:
+                            clx0 = rx0 if rx0 > _cx0 else _cx0
+                            cly0 = ry0 if ry0 > _cy0 else _cy0
+                            clx1 = rx1 if rx1 < _cx1 else _cx1
+                            cly1 = ry1 if ry1 < _cy1 else _cy1
+                            if (
+                                clx1 > clx0
+                                and cly1 > cly0
+                                and not dedupe.intersects_any_coords(clx0, cly0, clx1, cly1)
                             ):
+                                clipped_r = fitz.Rect(clx0, cly0, clx1, cly1)
                                 page_matches_raw.append(clipped_r)
+                                dedupe.add(clipped_r)
                         start_pos = found + max(1, q_len)
 
             for ann_idx, ann in enumerate(ann_list):
@@ -801,9 +904,35 @@ class PDFViewer(QGraphicsView):
                     if not clipped_bbox.is_empty:
                         page_matches_raw.append(clipped_bbox)
 
+            # 並べ替えの鍵は表示座標の y0・x0。回転と cropbox はページごとに
+            # 決まっているので、ヒットごとに raw_rect_to_view_rect を呼ぶ
+            # （中で get_effective_cropbox・page.rect・page.rotation を
+            # 呼ぶため1件あたり約0.2ミリ秒）と 20000件で数秒かかる。
+            # raw_rect_to_view_rect_from_geom と同じ式を素の数値で計算する。
+            # 角2点のうち小さい方を取る（回転は90度単位のため軸平行）。
+            _rot = page.rotation % 360
+            _pr = page.rect
+            _cw = effective_crop.width
+            _ch = effective_crop.height
+
             def _view_sort_key(r_raw):
-                vr_sort = raw_rect_to_view_rect(page, r_raw)
-                return (round(vr_sort.y0 / 4.0), round(vr_sort.x0, 1))
+                ux0 = r_raw.x0 - _cx0
+                uy0 = r_raw.y0 - _cy0
+                ux1 = r_raw.x1 - _cx0
+                uy1 = r_raw.y1 - _cy0
+                if _rot == 90:
+                    vy0 = _pr.y0 + ux0
+                    vx0 = _pr.x0 + (_ch - uy1)
+                elif _rot == 180:
+                    vy0 = _pr.y0 + (_ch - uy1)
+                    vx0 = _pr.x0 + (_cw - ux1)
+                elif _rot == 270:
+                    vy0 = _pr.y0 + (_cw - ux1)
+                    vx0 = _pr.x0 + uy0
+                else:
+                    vy0 = _pr.y0 + uy0
+                    vx0 = _pr.x0 + ux0
+                return (round(vy0 / 4.0), round(vx0, 1))
 
             page_matches_raw.sort(key=_view_sort_key)
             for r in page_matches_raw:
