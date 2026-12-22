@@ -785,7 +785,11 @@ class PDFViewer(QGraphicsView):
                 ry1 = vr.y1 + _cy0
                 mcx = (rx0 + rx1) / 2.0
                 mcy = (ry0 + ry1) / 2.0
-                if not (_cx0 <= mcx <= _cx1 and _cy0 <= mcy <= _cy1):
+                # 中心判定は半開区間にする。旧コードの
+                # effective_crop.contains(center) は x1・y1 辺を含まない
+                # ため、両閉区間（<=）にすると中心が x1・y1 辺上にちょうど
+                # 載るヒットが新たに含まれるようになってしまう。
+                if not (_cx0 <= mcx < _cx1 and _cy0 <= mcy < _cy1):
                     continue
                 if erased_rects and is_rect_substantially_erased(
                     fitz.Rect(rx0, ry0, rx1, ry1), erased_rects
@@ -847,10 +851,21 @@ class PDFViewer(QGraphicsView):
                         c_end = char_map[min(len(char_map) - 1, found + q_len - 1)]
                         # 文字矩形の和集合。fitz.Rect の |= は1回ごとに
                         # 新しい Rect を作るため、数値で最小・最大を取る。
+                        # 空・退化した bbox（欠落時の (0, 0, 0, 0) など）は
+                        # fitz の |= と同じく無視する。全部が空ならこの
+                        # ヒットは作らない（fitz なら空矩形になり切り取りで
+                        # 落ちるのと等価）。
                         b0 = line_chars[c_start][1]
                         vx0, vy0, vx1, vy1 = b0[0], b0[1], b0[2], b0[3]
+                        has_valid = vx1 > vx0 and vy1 > vy0
                         for k in range(c_start + 1, c_end + 1):
                             b = line_chars[k][1]
+                            if b[2] <= b[0] or b[3] <= b[1]:
+                                continue
+                            if not has_valid:
+                                vx0, vy0, vx1, vy1 = b[0], b[1], b[2], b[3]
+                                has_valid = True
+                                continue
                             if b[0] < vx0:
                                 vx0 = b[0]
                             if b[1] < vy0:
@@ -859,6 +874,9 @@ class PDFViewer(QGraphicsView):
                                 vx1 = b[2]
                             if b[3] > vy1:
                                 vy1 = b[3]
+                        if not has_valid:
+                            start_pos = found + max(1, q_len)
+                            continue
 
                         # 文字矩形も未回転・cropbox基準の座標なので、
                         # search_for と同じく原点を足して raw 座標にする
@@ -868,7 +886,8 @@ class PDFViewer(QGraphicsView):
                         ry1 = vy1 + _cy0
                         mcx = (rx0 + rx1) / 2.0
                         mcy = (ry0 + ry1) / 2.0
-                        keep = _cx0 <= mcx <= _cx1 and _cy0 <= mcy <= _cy1
+                        # 中心判定は半開区間（上記の search_for 経路と同じ理由）。
+                        keep = _cx0 <= mcx < _cx1 and _cy0 <= mcy < _cy1
                         if keep and erased_rects and is_rect_substantially_erased(
                             fitz.Rect(rx0, ry0, rx1, ry1), erased_rects
                         ):

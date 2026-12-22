@@ -239,8 +239,9 @@ class TestScrollDisplay(unittest.TestCase):
             self.assertLess(len(children), 1000)
             self.assertGreater(len(children), 0)
             # 描き直し1回が速いこと（修正前は4000件で約0.5〜2秒）。
-            # しきい値 0.5 秒は環境の負荷でふらつくため余裕を持たせてある
-            # （全件 4000 件の描き直しは同環境で約 2.1 秒）。
+            # しきい値は統合時の実測で 0.3 秒に戻した（形状キャッシュありの
+            # 描き直しは同環境で約 0.013〜0.022 秒、キャッシュなしでも
+            # 約 0.056〜0.097 秒で、0.3 秒に十分余裕がある）。
             # 描画件数の絞り込み自体は上の assertLess(< 1000) で確かめる。
             import time
 
@@ -248,7 +249,7 @@ class TestScrollDisplay(unittest.TestCase):
             t0 = time.perf_counter()
             self.viewer._update_search_highlight_items()
             elapsed = time.perf_counter() - t0
-            self.assertLess(elapsed, 0.5)
+            self.assertLess(elapsed, 0.3)
         finally:
             doc.close()
 
