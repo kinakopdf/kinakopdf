@@ -1502,7 +1502,7 @@ class MainWindow(QMainWindow):
         self.viewer.render_page(rebuild_base=True)
         self.update_window_title()
 
-    def _trial_apply_to_pages(self, page_indices, apply_fn):
+    def _trial_apply_to_pages(self, page_indices, apply_fn, irreversible_after_save=False):
         """一時文書に apply_fn を適用し、ReplacePagesContentCommand で Undo 可能にする。
 
         page_indices は 0始まりの対象ページ一覧。apply_fn は一時文書（対象ページだけを
@@ -1511,6 +1511,8 @@ class MainWindow(QMainWindow):
 
         試作機能が文書を直接書き換えると、後から別の操作の Undo がその変更を
         黙って消してしまうため（監査 #1）、必ずこの経路を使うこと。
+        irreversible_after_save=True の操作（個人情報の墨消しなど）は、
+        保存後に Undo で復旧できないよう、保存時に履歴から破棄される。
         """
         doc = self.viewer.current_pdf
         if doc is None:
@@ -1533,6 +1535,7 @@ class MainWindow(QMainWindow):
                 page_annotations=self.viewer.page_annotations,
                 prev_page_idx=self.viewer.current_page_idx,
                 take_ownership=True,
+                irreversible_after_save=irreversible_after_save,
             )
             tmp = None  # 所有権はコマンドへ移る
             cmd.redo(self.viewer)
@@ -3072,6 +3075,10 @@ class MainWindow(QMainWindow):
             self.viewer.current_pdf_was_encrypted = False
             if allow_strip_encryption:
                 self.viewer._encryption_strip_approved = True
+            # 墨消しなど、保存後に Undo で復旧させてはいけない操作の履歴は
+            # ここで破棄する（破棄しないと保存→Undo→再保存で個人情報が
+            # 復旧してしまう）。それより後の操作の Undo は引き続き使える。
+            self.viewer.history.discard_irreversible_after_save()
             self.viewer.history.mark_saved()
             self._add_recent_file(filepath)
 

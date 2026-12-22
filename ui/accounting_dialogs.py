@@ -704,11 +704,14 @@ def show_pii_dialog(parent):
         table.insertRow(row)
         check = QCheckBox(dlg)
         check.setChecked(False)
-        if not cand["rects"]:
+        # 矩形がない候補は墨消しできない。ただし文書全体の候補
+        #（文書情報・添付ファイル）は矩形がなくても消せる。
+        if not cand["rects"] and cand.get("source", "page") not in ("metadata", "attachment"):
             check.setEnabled(False)
         table.setCellWidget(row, 0, check)
         table.setItem(row, 1, QTableWidgetItem(cand["kind_label"]))
-        table.setItem(row, 2, QTableWidgetItem(str(cand["page"])))
+        page_text = "文書全体" if cand["page"] == 0 else str(cand["page"])
+        table.setItem(row, 2, QTableWidgetItem(page_text))
         table.setItem(row, 3, QTableWidgetItem(cand["text"]))
         table.setItem(row, 4, QTableWidgetItem(cand["note"]))
         table.item(row, 1).setData(Qt.ItemDataRole.UserRole, cand)
@@ -718,7 +721,8 @@ def show_pii_dialog(parent):
     note = QLabel("候補は自動では消えません。チェックしたものだけ、確認後に墨消しします。"
                   "墨消しは物理削除で、保存後は復旧できません。"
                   "口座番号は「口座番号」などの表示があるもの、マイナンバーは表示があるものか"
-                  "検査用数字が一致するものだけを候補にしています。", dlg)
+                  "検査用数字が一致するものだけを候補にしています。"
+                  "文書情報・注釈・添付ファイルの中の個人情報も候補にします。", dlg)
     note.setWordWrap(True)
     layout.addWidget(note)
 
@@ -742,31 +746,60 @@ def show_pii_dialog(parent):
         if not selections:
             _warn(dlg, "案内", "墨消しする候補にチェックを入れてください。")
             return
-        preview = "\n".join(f"{c['kind_label']}（{c['page']}ページ）: {c['text']}" for c in selections)
+        preview = "\n".join(
+            f"{c['kind_label']}（{'文書全体' if c['page'] == 0 else str(c['page']) + 'ページ'}）: {c['text']}"
+            for c in selections)
         if not _confirm(dlg, "確認",
                         f"次の {len(selections)} 件を墨消し（物理削除）します。"
                         "保存後は復旧できません。よろしいですか？\n\n" + preview):
             return
         try:
-            # 対象ページだけを一時文書に写し、そこで墨消ししてから
+            # 文書全体の候補（文書情報・添付ファイル）はページの置き換えでは
+            # 扱えないため、文書に直接適用する（Undo はできない）。
+            # ページの候補は対象ページだけを一時文書に写し、そこで墨消ししてから
             # ReplacePagesContentCommand で Undo 可能に適用する（監査 #1）。
             # 一時文書のページ順に合わせて選択中のページ番号を付け直す。
-            target_pages = sorted({int(c["page"]) for c in selections if c.get("rects")})
-            page_map = {orig: pos + 1 for pos, orig in enumerate(target_pages)}
-            remapped = []
-            for sel in selections:
-                new_sel = dict(sel)
-                new_sel["page"] = page_map[int(sel["page"])]
-                remapped.append(new_sel)
-            res = parent._trial_apply_to_pages(
-                [p - 1 for p in target_pages],
-                lambda tmp: apply_pii_redactions(tmp, remapped))
+            doc_selections = [c for c in selections
+                              if c.get("source") in ("metadata", "attachment")]
+            page_selections = [c for c in selections
+                               if c.get("source") not in ("metadata", "attachment")]
+            doc_res = None
+            if doc_selections:
+                doc_res = apply_pii_redactions(doc, doc_selections)
+                parent._trial_mark_modified_and_refresh()
+            res = {"redacted": 0, "pages": 0, "metadata_cleaned": 0,
+                   "annotations_deleted": 0, "attachments_deleted": 0}
+            if doc_res:
+                res.update(doc_res)
+            if page_selections:
+                target_pages = sorted({int(c["page"]) for c in page_selections if c.get("rects")})
+                page_map = {orig: pos + 1 for pos, orig in enumerate(target_pages)}
+                remapped = []
+                for sel in page_selections:
+                    new_sel = dict(sel)
+                    new_sel["page"] = page_map[int(sel["page"])]
+                    remapped.append(new_sel)
+                page_res = parent._trial_apply_to_pages(
+                    [p - 1 for p in target_pages],
+                    lambda tmp: apply_pii_redactions(tmp, remapped),
+                    irreversible_after_save=True)
+                res["redacted"] += page_res.get("redacted", 0)
+                res["pages"] += page_res.get("pages", 0)
+                res["annotations_deleted"] += page_res.get("annotations_deleted", 0)
         except Exception as e:
             QMessageBox.critical(dlg, "エラー", f"墨消しに失敗しました。\n{e}")
             return
+        parts = []
+        if res["redacted"]:
+            parts.append(f"{res['redacted']} 件を墨消ししました（{res['pages']} ページ）")
+        if res["annotations_deleted"]:
+            parts.append(f"注釈 {res['annotations_deleted']} 件を削除しました")
+        if res["metadata_cleaned"]:
+            parts.append(f"文書情報 {res['metadata_cleaned']} 件を直しました")
+        if res["attachments_deleted"]:
+            parts.append(f"添付ファイル {res['attachments_deleted']} 件を削除しました")
         _info(dlg, "完了",
-              f"{res['redacted']} 件を墨消ししました（{res['pages']} ページ）。"
-              "\n保存すると PDF に反映されます。")
+              "、".join(parts) + "。\n保存すると PDF に反映されます。")
         dlg.accept()
 
     redact_btn.clicked.connect(do_redact)

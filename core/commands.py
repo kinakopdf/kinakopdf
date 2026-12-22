@@ -13,6 +13,11 @@ from core.geometry import FITZ_LOCK, MAX_UNDO_STEPS
 
 
 class BaseCommand:
+    # 保存後に Undo で復旧させてはいけない操作（個人情報の墨消しなど）は
+    # True にする。HistoryManager.discard_irreversible_after_save() が
+    # 保存時にこのコマンドとそれ以前の履歴を破棄する。
+    irreversible_after_save = False
+
     def __init__(self):
         self.prev_state_id = 0
         self.next_state_id = 0
@@ -1114,6 +1119,30 @@ class HistoryManager:
     def mark_saved(self):
         self.saved_state_id = self.current_state_id
 
+    def discard_irreversible_after_save(self):
+        """保存後に Undo で復旧させてはいけない履歴を破棄する。
+
+        墨消しコマンドは実行前のページ内容（個人情報入り）を
+        バックアップとして持っているため、保存後に Undo すると
+        個人情報が文書に復旧し、再保存で個人情報入りのファイルが
+        できてしまう。保存済みの墨消しより前のコマンドを Undo しても
+        同じく墨消し前の内容に戻るため、最新の復旧不可コマンドより
+        下の履歴はすべて破棄する。それより後のコマンドのバックアップは
+        墨消し後の内容なので残してよく、Undo も引き続き使える。
+        Redo 履歴は、Undo 済みのコマンドの再適用（墨消しの再適用を含む）
+        だけなので、個人情報が復旧することはなく残してよい。
+        """
+        idx = None
+        for i in range(len(self.undo_stack) - 1, -1, -1):
+            if getattr(self.undo_stack[i], "irreversible_after_save", False):
+                idx = i
+                break
+        if idx is None:
+            return
+        for cmd in self.undo_stack[:idx + 1]:
+            cmd.dispose()
+        del self.undo_stack[:idx + 1]
+
     def mark_unsaved(self):
         self.saved_state_id = -1
 
@@ -1171,8 +1200,9 @@ class HistoryManager:
 class ReplacePagesContentCommand(BaseCommand):
     """スキャン色抜き・OCR適用時にページ内容と注釈をUndo/Redo可能に差し替えるコマンド"""
 
-    def __init__(self, doc, page_indices, new_pages_doc, page_annotations, prev_page_idx, take_ownership=False):
+    def __init__(self, doc, page_indices, new_pages_doc, page_annotations, prev_page_idx, take_ownership=False, irreversible_after_save=False):
         super().__init__()
+        self.irreversible_after_save = bool(irreversible_after_save)
         self.page_indices = list(page_indices)
         self.prev_page_idx = prev_page_idx
         self.saved_annots = {}
