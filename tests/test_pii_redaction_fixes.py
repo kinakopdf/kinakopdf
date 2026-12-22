@@ -42,6 +42,16 @@ def _black_pixmap(w=200, h=80):
             pix.set_pixel(x, y, (0, 0, 0))
     return pix
 
+def _count_nonwhite(pix, rect):
+    """pixmap の矩形範囲内の非白ピクセル数を数える。"""
+    n = 0
+    for y in range(int(rect.y0), int(rect.y1)):
+        for x in range(int(rect.x0), int(rect.x1)):
+            if pix.pixel(x, y) != (255, 255, 255):
+                n += 1
+    return n
+
+
 def make_doc_with_image_and_lines():
     """電話番号の文字＋電話番号入りの画像＋線画2本（1本は墨消し範囲を横切る）。
 
@@ -73,8 +83,9 @@ def make_doc_with_lines(lines, pages=1):
     return doc
 
 class TestRedactionRemovesImageAndLineArt(unittest.TestCase):
-    def test_image_is_removed(self):
-        """墨消し範囲に重なる画像は丸ごと消えること。"""
+    def test_image_pixels_inside_rect_are_removed(self):
+        """墨消し範囲内の画像の画素は消え、範囲外の画像は残ること
+        （統合で PIXELS を採用。REMOVE だと重なる画像全体が消えるため）。"""
         doc = make_doc_with_image_and_lines()
         page = doc[0]
         self.assertEqual(len(page.get_images()), 1)
@@ -86,8 +97,11 @@ class TestRedactionRemovesImageAndLineArt(unittest.TestCase):
         selections.append({"page": 1, "rects": [fitz.Rect(72, 150, 272, 230)]})
         res = apply_pii_redactions(doc, selections)
         self.assertGreaterEqual(res["redacted"], 2)
-        self.assertEqual(len(page.get_images()), 0)
         self.assertNotIn("03-1234-5678", norm(page.get_text("text")))
+        # 画像の XObject 自体は残る（PIXELS の仕様）が、墨消し範囲内の
+        # 画素は白くなっていること。範囲外の画像は残ること。
+        pix = page.get_pixmap(dpi=72)
+        self.assertEqual(_count_nonwhite(pix, fitz.Rect(72, 150, 272, 230)), 0)
 
     def test_line_art_touched_is_removed(self):
         """墨消し範囲に触れる線画は消え、離れた線画は残ること。"""
