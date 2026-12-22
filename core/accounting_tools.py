@@ -255,9 +255,12 @@ def extract_voucher_fields_from_doc(doc, page_limit: int = 3) -> dict:
 def _escape_csv_formula(value: str) -> str:
     """CSV のセルが表計算ソフトで式として実行されないよう逃がす。
 
-    セルの先頭（先頭の空白類も含む）が = + - @ の場合、Excel などは
+    セルの先頭（先頭の空白類も含む）が = + - @ | % の場合、Excel などは
     そのセルを数式として実行してしまう（CSV 式インジェクション）。
     先頭に '（シングルクォート）を付けると文字列として扱われる。
+    文字の範囲は origin 側の = + - @ にローカル側の | % を加えた和集合。
+    空白の扱いは lstrip()（引数なし）で、NBSP（\\xa0）や全角スペースの
+    後ろの式も逃がす。先頭の空白自体は残す（内容を変えないため）。
     xlsx は共有文字列（shared strings）で書き出すため対象外。
     """
     if not isinstance(value, str) or not value:
@@ -265,7 +268,7 @@ def _escape_csv_formula(value: str) -> str:
     stripped = value.lstrip()
     # lstrip() は引数なしで NBSP（\xa0）や全角スペースなどの Unicode 空白も除く。
     # 半角空白類だけを除く書き方では "\xa0=cmd" が逃がされず式として実行された。
-    if stripped and stripped[0] in "=+-@":
+    if stripped and stripped[0] in "=+-@|%":
         return "'" + value
     return value
 
@@ -679,10 +682,11 @@ _MY_NUMBER_SEP_RE = re.compile(
     r"(?<!\d)(\d{4})[\s\-‐‑ー]{1,3}(\d{4})[\s\-‐‑ー]{1,3}(\d{4})(?!\d)")
 _MY_NUMBER_LABEL_RE = re.compile(r"(マイナンバー|個人番号)")
 # 口座番号は7桁が一般的。ラベル付きのものだけ候補にする（単独の7桁は誤検出が多いため）。
-# ラベルと数字が別行などで離れていても、ラベルの後ろ40文字以内にある7桁を拾う。
+# ラベルと数字が別行などで離れていても、ラベルの後ろ60文字以内にある7桁を拾う
+# （ローカル側の窓60を採用。origin の40では支店名などが間に入る場合に届かない）。
 _BANK_LABEL_RE = re.compile(r"(?:口座番号|普通預金|当座預金|口座)")
 _BANK_DIGITS_RE = re.compile(r"(?<!\d)(\d{7})(?!\d)")
-_BANK_WINDOW = 40
+_BANK_WINDOW = 60
 
 
 def compute_my_number_check_digit(base11: str) -> int:
@@ -717,6 +721,51 @@ def validate_my_number(number: str) -> dict:
                 "reason": "検査用数字が一致します。ただし、実在の番号かどうかは分かりません。"}
     return {"number": digits, "valid": False,
             "reason": f"検査用数字が一致しません（末尾は {given} ですが、計算上は {expected} です）。"}
+
+
+def _iter_pii_matches(text_norm):
+    """正規化済みテキスト中の個人情報パターン一致を
+    (kind, matched_text, note) のタプルで列挙する。
+    ページ本文・メタデータ・注釈・添付ファイル内容・保存時のメタデータ
+    除去判定で共通に使う（ローカル側の共通化を採用）。
+    """
+    for m in _EMAIL_RE.finditer(text_norm):
+        yield ("email", m.group(0), "")
+    for m in _PHONE_HYPHEN_RE.finditer(text_norm):
+        yield ("phone", m.group(0), "")
+    for m in _PHONE_MOBILE_RE.finditer(text_norm):
+        yield ("phone", m.group(0), "")
+    for m in _PHONE_PLAIN_RE.finditer(text_norm):
+        yield ("phone", m.group(0), "")
+    # 口座番号（ラベル付き7桁。ラベルと数字が離れていても拾う）
+    for label_m in _BANK_LABEL_RE.finditer(text_norm):
+        window = text_norm[label_m.end():label_m.end() + _BANK_WINDOW]
+        digits_m = _BANK_DIGITS_RE.search(window)
+        if digits_m:
+            yield ("bank_account", digits_m.group(1),
+                   "「口座番号」などの表示の近くにある7桁")
+    # マイナンバー（12桁：ラベル付き、または検査用数字が一致するもの）
+    has_label = bool(_MY_NUMBER_LABEL_RE.search(text_norm))
+    for m in _MY_NUMBER_RE.finditer(text_norm):
+        digits = m.group(1)
+        check = validate_my_number(digits)
+        if has_label or check["valid"]:
+            yield ("my_number", digits,
+                   "検査用数字が一致" if check["valid"] else "「マイナンバー」の表示あり")
+    for m in _MY_NUMBER_SEP_RE.finditer(text_norm):
+        digits = m.group(1) + m.group(2) + m.group(3)
+        check = validate_my_number(digits)
+        if has_label or check["valid"]:
+            yield ("my_number", m.group(0),
+                   "検査用数字が一致" if check["valid"] else "「マイナンバー」の表示あり")
+
+
+def text_contains_pii(text: str) -> bool:
+    """テキストが個人情報パターンを1つでも含むかどうかを返す。
+    メタデータの除去判定や注釈の除去判定で使う。"""
+    if not text:
+        return False
+    return next(_iter_pii_matches(_norm(text)), None) is not None
 
 
 def _search_rects(page, text: str):
@@ -784,39 +833,13 @@ def find_pii_candidates(doc) -> list:
 
         rects はページ文字層からの検索で求める。注釈内容など
         ページ文字層にない文字列は rects を求めない（呼び出し側で渡す）。
+        パターンの列挙は _iter_pii_matches に共通化してある。
         """
         def _add_text(kind, matched_text, note="", rects=None):
             _add(page_idx, kind, matched_text, note, rects, source, meta_key, name)
 
-        for m in _EMAIL_RE.finditer(text_norm):
-            _add_text("email", m.group(0))
-        for m in _PHONE_HYPHEN_RE.finditer(text_norm):
-            _add_text("phone", m.group(0))
-        for m in _PHONE_MOBILE_RE.finditer(text_norm):
-            _add_text("phone", m.group(0))
-        for m in _PHONE_PLAIN_RE.finditer(text_norm):
-            _add_text("phone", m.group(0))
-        # 口座番号（ラベル付き7桁。ラベルと数字が離れていても拾う）
-        for label_m in _BANK_LABEL_RE.finditer(text_norm):
-            window = text_norm[label_m.end():label_m.end() + _BANK_WINDOW]
-            digits_m = _BANK_DIGITS_RE.search(window)
-            if digits_m:
-                _add_text("bank_account", digits_m.group(1),
-                          note="「口座番号」などの表示の近くにある7桁")
-        # マイナンバー（12桁：ラベル付き、または検査用数字が一致するもの）
-        has_label = bool(_MY_NUMBER_LABEL_RE.search(text_norm))
-        for m in _MY_NUMBER_RE.finditer(text_norm):
-            digits = m.group(1)
-            check = validate_my_number(digits)
-            if has_label or check["valid"]:
-                _add_text("my_number", digits,
-                          note="検査用数字が一致" if check["valid"] else "「マイナンバー」の表示あり")
-        for m in _MY_NUMBER_SEP_RE.finditer(text_norm):
-            digits = m.group(1) + m.group(2) + m.group(3)
-            check = validate_my_number(digits)
-            if has_label or check["valid"]:
-                _add_text("my_number", m.group(0),
-                          note="検査用数字が一致" if check["valid"] else "「マイナンバー」の表示あり")
+        for kind, matched_text, note in _iter_pii_matches(text_norm):
+            _add_text(kind, matched_text, note)
 
     for page_idx, page in enumerate(doc):
         try:
@@ -843,8 +866,10 @@ def find_pii_candidates(doc) -> list:
                 info = annot.info or {}
             except Exception:
                 continue
-            content = _norm(info.get("content") or "")
-            if not content:
+            # 内容だけでなくタイトルも走査する（ローカル側の範囲を採用）。
+            content = _norm(
+                f"{info.get('title') or ''}\n{info.get('content') or ''}")
+            if not content.strip():
                 continue
             before = len(candidates)
             _scan_text(page_idx, page, content, source="annotation")
@@ -899,57 +924,17 @@ def find_pii_candidates(doc) -> list:
     return candidates
 
 
-def pii_redact_image_warnings(doc, selections) -> list:
-    """墨消しする矩形と重なる画像があるページ番号（1始まり）のリストを返す。
-
-    apply_pii_redactions は PDF_REDACT_IMAGE_REMOVE で墨消しするため、
-    矩形に少しでも重なる画像は丸ごと消える。全面スキャン画像のページでは
-    ページの内容がほぼ白紙になる。墨消し前の警告表示に使う。
-    注釈の削除は画像に触れないため対象外。
-    """
-    by_page = {}
-    for sel in selections:
-        if sel.get("source", "page") != "page":
-            continue
-        page_no = int(sel.get("page", 0))
-        rects = sel.get("rects") or []
-        if not (1 <= page_no <= len(doc)) or not rects:
-            continue
-        by_page.setdefault(page_no, []).extend(rects)
-    pages = set()
-    for page_no, rects in by_page.items():
-        try:
-            page = doc[page_no - 1]
-            image_rects = []
-            for img in page.get_images(full=True):
-                try:
-                    image_rects.extend(page.get_image_rects(img[0]))
-                except Exception:
-                    continue
-        except Exception:
-            continue
-        for r in rects:
-            try:
-                redact_rect = fitz.Rect(r)
-            except Exception:
-                continue
-            if redact_rect.is_empty:
-                continue
-            if any(redact_rect.intersects(fitz.Rect(ir)) for ir in image_rects):
-                pages.add(page_no)
-                break
-    return sorted(pages)
-
-
 @_with_fitz_lock
 def apply_pii_redactions(doc, selections) -> dict:
     """ユーザーが選んだ候補だけを物理的に墨消しする。
 
     selections: find_pii_candidates が返した候補のリスト。
     source ごとの消し方:
-      - "page": 矩形の範囲を墨消しする。重なる画像は丸ごと消し、
-        範囲に触れる線画も消す（スキャン画像の中の個人情報や
-        罫線で書かれた個人情報が残らないようにするため）。
+      - "page": 矩形の範囲を墨消しする。画像は範囲内の画素だけを白くし
+        （PDF_REDACT_IMAGE_PIXELS。範囲と重なる画像全体を消す REMOVE は
+        全面スキャン画像のページで内容まで失われるため採用しない。
+        PIXELS でも範囲内の画素は完全に消え、保存後も復旧しないことを
+        実測で確認済み）、範囲に触れる線画も消す。
       - "annotation": 内容に個人情報が含まれる注釈を削除する。
       - "metadata": 文書情報の値から該当の文字列を取り除く。
       - "attachment": 個人情報を含む添付ファイルを削除する。
@@ -1028,7 +1013,9 @@ def apply_pii_redactions(doc, selections) -> dict:
             deleted_here = 0
             for annot in annots:
                 try:
-                    content = (annot.info or {}).get("content") or ""
+                    info = annot.info or {}
+                    # タイトルも含めて比べる（検出側と同じ範囲）。
+                    content = f"{info.get('title') or ''}\n{info.get('content') or ''}"
                 except Exception:
                     continue
                 # メタデータと同じく、検出は _norm 済みの文字列で行うため
@@ -1059,17 +1046,21 @@ def apply_pii_redactions(doc, selections) -> dict:
         by_page.setdefault(page_no, []).extend(rects)
     for page_no, rects in sorted(by_page.items()):
         page = doc[page_no - 1]
+        clean_rects = []
         for rect in rects:
             r = fitz.Rect(rect)
             if r.is_empty:
                 continue
             page.add_redact_annot(r, fill=(1, 1, 1))
+            clean_rects.append(r)
             redacted += 1
-        if redacted:
+        # 有効な矩形があったページだけ数える（累積の redacted で判定すると、
+        # 空の矩形だけのページも数えてしまうバグがあったため。ローカル側の修正を採用）。
+        if clean_rects:
             pages_done.add(page_no)
         try:
             page.apply_redactions(
-                images=getattr(fitz, "PDF_REDACT_IMAGE_REMOVE", 0),
+                images=getattr(fitz, "PDF_REDACT_IMAGE_PIXELS", 0),
                 graphics=getattr(fitz, "PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED", 0),
                 text=getattr(fitz, "PDF_REDACT_TEXT_REMOVE", 0),
             )

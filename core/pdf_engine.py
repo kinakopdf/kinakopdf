@@ -865,6 +865,33 @@ class PDFDocumentManager:
                     allowed_keys = ("title", "author", "subject", "keywords",
                                     "creator", "producer", "creationDate", "modDate")
                     clean_meta = {k: orig_meta[k] for k in allowed_keys if orig_meta.get(k)}
+                    # 個人情報を含む項目は、個人情報の部分だけ取り除く
+                    # （監査 U3：著者・件名の電話番号が残る問題）。
+                    # 値全体が個人情報なら項目ごと落とし、それ以外は
+                    # 個人情報でない部分（名前など）を残す。
+                    # 選ばれなかった注釈は残るが、メタデータは保存時の
+                    # 安全網としてここで掃除する。
+                    try:
+                        from core.accounting_tools import (
+                            _iter_pii_matches,
+                            _norm,
+                            _remove_normalized_match,
+                        )
+                        for k, v in list(clean_meta.items()):
+                            if k == "producer":
+                                continue
+                            cleaned = str(v)
+                            for _kind, matched, _note in _iter_pii_matches(_norm(cleaned)):
+                                cleaned = _remove_normalized_match(cleaned, matched)
+                            if cleaned != str(v):
+                                if cleaned.strip() == "":
+                                    logger.debug("PII metadata removed on save: %s", k)
+                                    del clean_meta[k]
+                                else:
+                                    logger.debug("PII in metadata removed on save: %s", k)
+                                    clean_meta[k] = cleaned
+                    except Exception:
+                        logger.debug("Optional PII metadata check skipped", exc_info=True)
                     work_doc.set_metadata(clean_meta)
                 except Exception:
                     logger.debug("Optional PDF operation skipped", exc_info=True)
