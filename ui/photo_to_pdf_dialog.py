@@ -23,6 +23,9 @@ from PyQt6.QtWidgets import (
 )
 
 from core.photo_to_pdf import (
+    MAX_PHOTO_ITEMS,
+    MAX_PHOTO_PIXELS,
+    MAX_PHOTO_TOTAL_PIXELS,
     detect_document_quad,
     load_photo_image,
     photos_to_pdf_bytes,
@@ -234,12 +237,30 @@ class PhotoToPdfDialog(QDialog):
             self, "写真を選ぶ", "", _IMAGE_FILTER)
         errors = []
         first_new = len(self._items)
+        # 蓄積ガード（監査 A-3）：1枚ずつは上限内でも、複数枚を
+        # すべて保持するとメモリが膨らむため、枚数と合計ピクセル数を
+        # 制限する。上限を超える分は追加せず、理由を伝える。
+        total_pixels = sum(
+            item.image.width() * item.image.height()
+            for item in self._items)
         for path in paths:
+            if len(self._items) >= MAX_PHOTO_ITEMS:
+                errors.append(
+                    f"{Path(path).name}: 写真は最大 {MAX_PHOTO_ITEMS} 枚までです。")
+                continue
             try:
                 image = load_photo_image(path)
             except Exception as e:
                 errors.append(f"{Path(path).name}: {e}")
                 continue
+            pixels = image.width() * image.height()
+            if total_pixels + pixels > MAX_PHOTO_TOTAL_PIXELS:
+                errors.append(
+                    f"{Path(path).name}: 合計が上限（{MAX_PHOTO_TOTAL_PIXELS:,}ピクセル）"
+                    "を超えるため追加できませんでした。枚数を減らすか、"
+                    "小さい画像にしてください。")
+                continue
+            total_pixels += pixels
             quad = detect_document_quad(image)
             detected = quad is not None
             if quad is None:

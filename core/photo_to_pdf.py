@@ -24,9 +24,21 @@ from PyQt6.QtGui import (
     QTransform,
 )
 
+from core.geometry import MAX_RENDER_PIXELS
+
 A4_PORTRAIT_PT = (595.28, 841.89)
 DEFAULT_PAGE_MARGIN_PT = 36.0
 DETECT_MAX_DIM = 480
+
+# 写真1枚あたりの上限（ピクセル数）。MAX_RENDER_PIXELS と同じ
+# 24,000,000px（RGB32 で約96MB）。Qt 既定の 256MB 上限に頼らず、
+# アプリとして明示する（監査 A-3：7000×7000px＝展開196MB の画像が
+# 読めてしまっていた）。QImageReader.size() で読む前に確認する。
+MAX_PHOTO_PIXELS = MAX_RENDER_PIXELS
+# 写真PDF化ダイアログで保持する合計の上限（ピクセル数）と枚数上限。
+# 1枚ずつは上限内でも、複数枚の蓄積でメモリが膨らむのを防ぐ。
+MAX_PHOTO_TOTAL_PIXELS = 100_000_000
+MAX_PHOTO_ITEMS = 50
 
 
 # ============================================================
@@ -36,13 +48,26 @@ DETECT_MAX_DIM = 480
 def load_photo_image(path) -> QImage:
     """写真ファイルを QImage で読み込む。EXIF の向きも反映する。
 
-    読めない場合は ValueError。
+    読めない場合や、画像が大きすぎる場合（MAX_PHOTO_PIXELS 超）は
+    ValueError。サイズは QImageReader.size() で読む前に確認し、
+    解凍爆弾のようにファイルは小さいが展開すると巨大な画像を
+    読み込まない（監査 A-3）。
     """
     reader = QImageReader(str(path))
     reader.setAutoTransform(True)
+    size = reader.size()
+    if size.isValid() and size.width() > 0 and size.height() > 0:
+        if size.width() * size.height() > MAX_PHOTO_PIXELS:
+            raise ValueError(
+                f"画像が大きすぎます（{size.width()}×{size.height()}px）。"
+                f"{MAX_PHOTO_PIXELS:,}ピクセル以下の画像を使ってください: {path}")
     image = reader.read()
     if image.isNull():
         raise ValueError(f"画像を読み込めませんでした: {path}")
+    if image.width() * image.height() > MAX_PHOTO_PIXELS:
+        raise ValueError(
+            f"画像が大きすぎます（{image.width()}×{image.height()}px）。"
+            f"{MAX_PHOTO_PIXELS:,}ピクセル以下の画像を使ってください: {path}")
     return image
 
 

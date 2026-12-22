@@ -231,6 +231,72 @@ class TestPhotoToPdfBytes(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_photo_image(os.path.join(tmp, "nai.png"))
 
+    def test_load_photo_image_rejects_oversize_before_reading(self):
+        # 監査 A-3 の再現：20000×20000px の PNG（1.2MB、展開1.60GB）は
+        # Qt 既定の 256MB 上限で拒否されるが、7000×7000px（展開196MB）は
+        # 読めてしまう。修正後は QImageReader.size() で読む前に弾く。
+        # 実際に巨大画像を作らず、QImageReader を差し替えて検証する。
+        from unittest import mock
+
+        from PyQt6.QtCore import QSize
+
+        import core.photo_to_pdf as p2p
+
+        read_calls = []
+
+        class FakeReader:
+            def __init__(self, path):
+                self._path = path
+
+            def setAutoTransform(self, on):
+                pass
+
+            def size(self):
+                return QSize(20000, 20000)
+
+            def read(self):
+                read_calls.append(self._path)
+                from PyQt6.QtGui import QImage
+
+                return QImage()
+
+        with mock.patch.object(p2p, "QImageReader", FakeReader):
+            with self.assertRaises(ValueError):
+                p2p.load_photo_image("dummy.png")
+        # read() まで到達していない（展開前に弾いた）こと
+        self.assertEqual(read_calls, [])
+
+    def test_load_photo_image_rejects_oversize_after_read(self):
+        # size() が取れない形式では、読んだ後にサイズを確認して弾く。
+        # 上限を小さく差し替えることで、巨大画像を作らずに検証する。
+        from unittest import mock
+
+        from PyQt6.QtCore import QSize
+        from PyQt6.QtGui import QColor, QImage
+
+        import core.photo_to_pdf as p2p
+
+        small = QImage(100, 100, QImage.Format.Format_RGB32)
+        small.fill(QColor(255, 255, 255))
+
+        class FakeReader:
+            def __init__(self, path):
+                pass
+
+            def setAutoTransform(self, on):
+                pass
+
+            def size(self):
+                return QSize(-1, -1)
+
+            def read(self):
+                return small
+
+        with mock.patch.object(p2p, "QImageReader", FakeReader):
+            with mock.patch.object(p2p, "MAX_PHOTO_PIXELS", 1000):
+                with self.assertRaises(ValueError):
+                    p2p.load_photo_image("dummy.png")
+
 
 class TestPhotoDialogSmoke(unittest.TestCase):
     @classmethod
@@ -266,6 +332,69 @@ class TestPhotoDialogSmoke(unittest.TestCase):
                 item = dlg._items[0]
                 self.assertEqual(
                     (item.image.width(), item.image.height()), (800, 600))
+            finally:
+                dlg.close()
+
+    def test_add_images_total_pixel_cap(self):
+        # 監査 A-3：上限近い画像を複数枚選ぶと合計で蓄積する。合計上限を
+        # 小さく差し替え、2枚目は追加されず警告が出ることを確認する。
+        from unittest import mock
+
+        import ui.photo_to_pdf_dialog as dlg_mod
+        from ui.photo_to_pdf_dialog import PhotoToPdfDialog
+
+        img, _truth = make_photo_image()
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, "a.png")
+            p2 = os.path.join(tmp, "b.png")
+            self.assertTrue(img.save(p1, "PNG"))
+            self.assertTrue(img.save(p2, "PNG"))
+            dlg = PhotoToPdfDialog()
+            try:
+                shown = []
+                with mock.patch.object(
+                        dlg_mod.QFileDialog, "getOpenFileNames",
+                        return_value=([p1, p2], "")):
+                    with mock.patch.object(
+                            dlg_mod, "MAX_PHOTO_TOTAL_PIXELS", 500_000):
+                        with mock.patch.object(
+                                dlg_mod.QMessageBox, "warning",
+                                side_effect=lambda *a: shown.append(a)):
+                            dlg._add_images()
+                # 800×600=480,000px が1枚分だけ入り、2枚目は上限超えで却下
+                self.assertEqual(len(dlg._items), 1)
+                self.assertEqual(len(shown), 1)
+                self.assertIn("上限", shown[0][2])
+            finally:
+                dlg.close()
+
+    def test_add_images_count_cap(self):
+        # 枚数上限を超える分は追加しないこと。
+        from unittest import mock
+
+        import ui.photo_to_pdf_dialog as dlg_mod
+        from ui.photo_to_pdf_dialog import PhotoToPdfDialog
+
+        img, _truth = make_photo_image()
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, "a.png")
+            p2 = os.path.join(tmp, "b.png")
+            self.assertTrue(img.save(p1, "PNG"))
+            self.assertTrue(img.save(p2, "PNG"))
+            dlg = PhotoToPdfDialog()
+            try:
+                shown = []
+                with mock.patch.object(
+                        dlg_mod.QFileDialog, "getOpenFileNames",
+                        return_value=([p1, p2], "")):
+                    with mock.patch.object(dlg_mod, "MAX_PHOTO_ITEMS", 1):
+                        with mock.patch.object(
+                                dlg_mod.QMessageBox, "warning",
+                                side_effect=lambda *a: shown.append(a)):
+                            dlg._add_images()
+                self.assertEqual(len(dlg._items), 1)
+                self.assertEqual(len(shown), 1)
+                self.assertIn("最大 1 枚", shown[0][2])
             finally:
                 dlg.close()
 
