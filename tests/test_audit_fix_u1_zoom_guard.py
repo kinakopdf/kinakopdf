@@ -19,6 +19,7 @@ Quick の再監査（R2d）では、A-1 の上限保証自体は正しいと確�
 """
 import math
 import os
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -34,7 +35,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import fitz
 
-from core.deskew import _ink_points, _zoom_within_pixel_limit
+from core.deskew import _ceil_pixels, _ink_points, _zoom_within_pixel_limit
 from core.geometry import MAX_RENDER_PIXELS
 
 
@@ -147,6 +148,123 @@ class TestInkPointsCallerGuard(unittest.TestCase):
                 raise AssertionError("非正の rect では描画に進まないはず")
 
         self.assertEqual(_ink_points(_StubPage()), [])
+
+
+def _clamped_pixels(width_pt, height_pt, zoom):
+    """補正込みの切り上げ画素数（_ceil_pixels）での寸法と積。"""
+    ew = _ceil_pixels(width_pt, zoom)
+    eh = _ceil_pixels(height_pt, zoom)
+    return ew, eh, ew * eh
+
+
+class TestCeilPixelsHelper(unittest.TestCase):
+    """_ceil_pixels：アンダーフローした積だけ 1 に補正する。"""
+
+    def test_underflow_product_returns_one(self):
+        # 積が float64 の範囲を下回って 0.0 になる場合。
+        self.assertEqual(_ceil_pixels(1e-250, 1e-90), 1)
+        self.assertEqual(_ceil_pixels(1e-250, 2.4e-83), 1)
+        self.assertEqual(_ceil_pixels(1e-165, 1e-165), 1)
+
+    def test_normal_values_unchanged(self):
+        self.assertEqual(_ceil_pixels(595.0, 1.0), 595)
+        self.assertEqual(_ceil_pixels(0.5, 1.0), 1)
+        self.assertEqual(_ceil_pixels(640.0, 6.4328125), 4117)
+        self.assertEqual(_ceil_pixels(1e-320, 1.0), 1)
+
+    def test_non_positive_inputs_unchanged(self):
+        # 因子が正でない場合は補正しない（そのままの ceil）。
+        self.assertEqual(_ceil_pixels(0.0, 1.0), 0)
+        self.assertEqual(_ceil_pixels(-5.0, 1.0), -5)
+        self.assertEqual(_ceil_pixels(5.0, 0.0), 0)
+        self.assertEqual(_ceil_pixels(-5.0, -1.0), 5)
+
+
+class TestZoomUnderflowClamp(unittest.TestCase):
+    """監査 R2e【中】：極端な縦横比で短辺が 0 画素になる欠陥の修正。
+
+    Quick の反例（w=1e90, h=1e-250 および w=10^165pt, h=10^-165pt、
+    両方向）では、短辺の ceil がアンダーフローで 0 になっていた。
+    修正後は関数の計算する画素数（_ceil_pixels による補正込み）が
+    両辺とも 1px 以上・積が上限以下になる。
+    """
+
+    QUICK_CASES = (
+        (1e90, 1e-250), (1e-250, 1e90),
+        (10.0 ** 165, 10.0 ** -165), (10.0 ** -165, 10.0 ** 165),
+    )
+
+    def test_quick_counterexamples_both_directions(self):
+        for w, h in self.QUICK_CASES:
+            with self.subTest(w=w, h=h):
+                zoom = _zoom_within_pixel_limit(w, h)
+                self.assertTrue(math.isfinite(zoom))
+                self.assertGreater(zoom, 0.0)
+                ew, eh, product = _clamped_pixels(w, h, zoom)
+                self.assertGreaterEqual(ew, 1)
+                self.assertGreaterEqual(eh, 1)
+                self.assertLessEqual(product, MAX_RENDER_PIXELS)
+
+    def test_quick_counterexample_raw_short_side_underflow_known_limitation(self):
+        """生の float 積が 0.0 になることは既知の制限として記録する。
+
+        縦横比 1e340（w=1e90, h=1e-250）では、長辺を上限内に収める
+        倍率では短辺の積が float64 の最小値（約 5e-324）を下回り、
+        どんな倍率でも生の積は 0.0 になる。関数の計算する画素数は
+        補正で 1 になるが、fitz が実際に描画する pixmap の寸法は
+        この関数の制御外である。
+        """
+        zoom = _zoom_within_pixel_limit(1e90, 1e-250)
+        self.assertEqual(1e-250 * zoom, 0.0)
+        # 補正込みの計算画素数は 1。
+        self.assertEqual(_ceil_pixels(1e-250, zoom), 1)
+
+    def test_boundary_ratio_pairs(self):
+        # 理論的境界（約 5e330）ぎりぎりの縦横比でも計算画素数の保証が立つ。
+        for w, h in ((1e200, 1e-130), (1e-130, 1e200),
+                      (1e200, 1e200), (1e-200, 1e-200)):
+            with self.subTest(w=w, h=h):
+                zoom = _zoom_within_pixel_limit(w, h)
+                self.assertTrue(math.isfinite(zoom))
+                self.assertGreater(zoom, 0.0)
+                ew, eh, product = _clamped_pixels(w, h, zoom)
+                self.assertGreaterEqual(ew, 1)
+                self.assertGreaterEqual(eh, 1)
+                self.assertLessEqual(product, MAX_RENDER_PIXELS)
+
+    def test_random_sweep_wide_range_no_violation(self):
+        """対数一様 1e-200〜1e200pt、縦横比 1e330 まで、6000ケース。
+
+        各辺は ±200 桁の対数一様、縦横比は理論的境界（約 5e330）の
+        手前（1e330）までに収める。境界を超える領域は、float64 で
+        は短辺を 0 にせず長辺を上限内に収める倍率自体が存在しない
+        ため対象外とする。違反（補正込みの寸法 <1、積 > 上限）は 0 件。
+        """
+        rng = random.Random(20261222)
+        cases = 6000
+        max_log_ratio = 0.0
+        near_boundary = 0
+        violations = []
+        for _ in range(cases):
+            log_w = rng.uniform(-200.0, 200.0)
+            log_h = rng.uniform(max(-200.0, log_w - 330.0),
+                                min(200.0, log_w + 330.0))
+            w, h = 10.0 ** log_w, 10.0 ** log_h
+            log_ratio = abs(log_w - log_h)
+            max_log_ratio = max(max_log_ratio, log_ratio)
+            if log_ratio > 300.0:
+                near_boundary += 1
+            zoom = _zoom_within_pixel_limit(w, h)
+            if not (math.isfinite(zoom) and zoom > 0.0):
+                violations.append((w, h, "zoom not finite positive"))
+                continue
+            ew, eh, product = _clamped_pixels(w, h, zoom)
+            if ew < 1 or eh < 1 or product > MAX_RENDER_PIXELS:
+                violations.append((w, h, (ew, eh, product)))
+        # 掃引が破綻点の桁数まで届いていることの裏付け。
+        self.assertGreater(max_log_ratio, 320.0)
+        self.assertGreaterEqual(near_boundary, 50)
+        self.assertEqual(violations, [])
 
 
 if __name__ == "__main__":

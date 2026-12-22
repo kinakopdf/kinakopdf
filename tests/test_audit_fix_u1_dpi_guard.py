@@ -15,6 +15,10 @@ _dpi_within_pixel_limit（core/photo_to_pdf.py）の最終フォールバック
   ZeroDivisionError が上がっていた。
 
 fitz を使わない純粋な数値検証。PDF ファイルは使わない。
+
+監査 R2e【中】（2026-12-22）の回帰テストもここに追加：
+約1e330倍の縦横比で最終フォールバックが 0 画素を返す問題に
+対する _ceil_pixels による補正（TestR2eMidZeroPixel）。
 """
 import math
 import os
@@ -224,6 +228,158 @@ class TestR2dA2FallbackHelper(unittest.TestCase):
             self.assertTrue(math.isfinite(dpi))
             self.assertLessEqual(math.ceil(w * dpi / 72.0), 1)
             self.assertLessEqual(math.ceil(h * dpi / 72.0), 1)
+
+
+class TestR2eMidZeroPixel(unittest.TestCase):
+    """監査 R2e【中】：約1e330倍の縦横比で最終フォールバックが
+    0 画素を返す問題の回帰テスト（2026-12-22）。
+
+    w=10^165pt, h=10^-165pt では dpi≈7.2e-164 になり、短辺は
+    h*dpi/72 がアンダーフローして 0.0 になり math.ceil(0.0)=0
+    だった。正確な算術では正の値の切り上げは必ず 1 以上になる
+    ため、画素数の切り上げは _ceil_pixels にまとめ、0 になったら
+    1 に補正する。画素数の判定はモジュール内の計算と同じ
+    _ceil_pixels で行う（素の math.ceil はアンダーフローで 0 に
+    なることがあり、それ自体が今回直した欠陥）。
+    """
+
+    def test_quick_counterexample_wide(self):
+        # Quick の反例：約1e330倍の縦横比（横長）。
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import (
+            _ceil_pixels, _dpi_within_pixel_limit, page_render_dpi)
+
+        for fn in (_dpi_within_pixel_limit, page_render_dpi):
+            if fn is _dpi_within_pixel_limit:
+                dpi = fn(1e165, 1e-165, MAX_RENDER_PIXELS)
+            else:
+                dpi = fn(1e165, 1e-165)
+            self.assertGreater(dpi, 0.0)
+            self.assertTrue(math.isfinite(dpi))
+            pw = _ceil_pixels(1e165, dpi)
+            ph = _ceil_pixels(1e-165, dpi)
+            self.assertGreaterEqual(pw, 1)
+            self.assertGreaterEqual(ph, 1)
+            self.assertLessEqual(pw * ph, MAX_RENDER_PIXELS)
+
+    def test_quick_counterexample_tall(self):
+        # 縦方向も同じ。
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import (
+            _ceil_pixels, _dpi_within_pixel_limit, page_render_dpi)
+
+        for fn in (_dpi_within_pixel_limit, page_render_dpi):
+            if fn is _dpi_within_pixel_limit:
+                dpi = fn(1e-165, 1e165, MAX_RENDER_PIXELS)
+            else:
+                dpi = fn(1e-165, 1e165)
+            self.assertGreater(dpi, 0.0)
+            self.assertTrue(math.isfinite(dpi))
+            pw = _ceil_pixels(1e-165, dpi)
+            ph = _ceil_pixels(1e165, dpi)
+            self.assertGreaterEqual(pw, 1)
+            self.assertGreaterEqual(ph, 1)
+            self.assertLessEqual(pw * ph, MAX_RENDER_PIXELS)
+
+    def test_quick_counterexample_via_page_render_dpi(self):
+        # page_render_dpi 経由の反例：w=1e90, h=1e-250（約1e340倍）。
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import (
+            _ceil_pixels, _dpi_within_pixel_limit, page_render_dpi)
+
+        for w, h in ((1e90, 1e-250), (1e-250, 1e90)):
+            for fn in (_dpi_within_pixel_limit, page_render_dpi):
+                if fn is _dpi_within_pixel_limit:
+                    dpi = fn(w, h, MAX_RENDER_PIXELS)
+                else:
+                    dpi = fn(w, h)
+                self.assertGreater(dpi, 0.0)
+                self.assertTrue(math.isfinite(dpi))
+                pw = _ceil_pixels(w, dpi)
+                ph = _ceil_pixels(h, dpi)
+                self.assertGreaterEqual(pw, 1)
+                self.assertGreaterEqual(ph, 1)
+                self.assertLessEqual(pw * ph, MAX_RENDER_PIXELS)
+
+    def test_ceil_pixels_helper(self):
+        # _ceil_pixels 自体の単体テスト。
+        from core.photo_to_pdf import _ceil_pixels
+
+        # アンダーフローで 0.0 になる辺は 1 に補正される。
+        self.assertEqual(_ceil_pixels(1e-165, 7.2e-164), 1)
+        self.assertEqual(_ceil_pixels(1e-300, 1e-300), 1)
+        # 通常の切り上げは math.ceil と同じ。
+        self.assertEqual(_ceil_pixels(100.0, 200.0),
+                         math.ceil(100.0 * 200.0 / 72.0))
+        self.assertEqual(_ceil_pixels(595.0, 200.0), 1653)
+        # 0・負の寸法は補正せず math.ceil の結果をそのまま返す。
+        self.assertEqual(_ceil_pixels(0.0, 200.0), 0)
+        self.assertEqual(_ceil_pixels(-5.0, 200.0),
+                         math.ceil(-5.0 * 200.0 / 72.0))
+
+    def test_page_render_dpi_tiny_times_tiny_no_crash(self):
+        # 両辺が 1e-200pt 級だと w*h がアンダーフローして 0.0 になり、
+        # 旧式の sqrt(max/(w*h)) は ZeroDivisionError だった。
+        # sqrt を因数分解したため例外なく返る。
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import _ceil_pixels, page_render_dpi
+
+        for w, h in ((1e-170, 1e-170), (1e-200, 1e-200),
+                      (1e-200, 1e-199), (1e-199, 1e-200)):
+            dpi = page_render_dpi(w, h)
+            self.assertGreater(dpi, 0.0)
+            self.assertTrue(math.isfinite(dpi))
+            pw = _ceil_pixels(w, dpi)
+            ph = _ceil_pixels(h, dpi)
+            self.assertGreaterEqual(pw, 1)
+            self.assertGreaterEqual(ph, 1)
+            self.assertLessEqual(pw * ph, MAX_RENDER_PIXELS)
+
+    def test_random_sweep_log_uniform_1e200(self):
+        # ランダム掃引：両辺を 1e-200〜1e200pt の対数一様で
+        # 6,000 ケース。違反（pw<1・ph<1・pw*ph>上限）0件。
+        # 縦横比は最大 1e400 まで及び、約 5e330 の理論的境界を
+        # 超える領域も含むが、補正後の計算値は 1px になる。
+        # 理論的境界の意味は docstring と報告書を参照。
+        import random
+
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import (
+            _ceil_pixels, _dpi_within_pixel_limit, page_render_dpi)
+
+        rng = random.Random(20261222)
+        violations = []
+        for _ in range(6000):
+            w = 10.0 ** rng.uniform(-200.0, 200.0)
+            h = 10.0 ** rng.uniform(-200.0, 200.0)
+            for name, dpi in (
+                    ("limit", _dpi_within_pixel_limit(
+                        w, h, MAX_RENDER_PIXELS)),
+                    ("render", page_render_dpi(w, h))):
+                pw = _ceil_pixels(w, dpi)
+                ph = _ceil_pixels(h, dpi)
+                if (not math.isfinite(dpi) or dpi <= 0
+                        or pw < 1 or ph < 1
+                        or pw * ph > MAX_RENDER_PIXELS):
+                    violations.append((w, h, name, dpi, pw, ph))
+        self.assertEqual(violations, [])
+
+    def test_quick_1e21_and_1e30_via_page_render_dpi(self):
+        # Quick の 1e21 倍・1e30 倍の反例も page_render_dpi 経由で
+        # 上限以下・1px 以上になること。
+        from core.geometry import MAX_RENDER_PIXELS
+        from core.photo_to_pdf import _ceil_pixels, page_render_dpi
+
+        for w, h in ((9.79e14, 1.06e-6), (1.06e-6, 9.79e14),
+                      (1e15, 1e-15), (1e-15, 1e15)):
+            dpi = page_render_dpi(w, h)
+            self.assertGreater(dpi, 0.0)
+            self.assertTrue(math.isfinite(dpi))
+            pw = _ceil_pixels(w, dpi)
+            ph = _ceil_pixels(h, dpi)
+            self.assertGreaterEqual(pw, 1)
+            self.assertGreaterEqual(ph, 1)
+            self.assertLessEqual(pw * ph, MAX_RENDER_PIXELS)
 
 
 if __name__ == "__main__":

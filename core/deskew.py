@@ -130,6 +130,22 @@ def _fallback_zoom(width_pt, height_pt):
     return 1.0
 
 
+def _ceil_pixels(length_pt, zoom):
+    """長さ pt × 倍率の切り上げ画素数（アンダーフロー補正付き）。
+
+    length_pt > 0 かつ zoom > 0 なら真の積は正で、正確な算術での
+    ceil は 1 以上になる。float64 の積がアンダーフローして 0.0 に
+    なった場合だけ math.ceil が 0 を返すので、その場合は 1 に補正
+    する。補正は正確な算術の答えと一致する（化粧ではない）。
+    length_pt <= 0 または zoom <= 0 の場合は補正せず、そのままの
+    ceil を返す（画素数として意味を持たない入力のため）。
+    """
+    n = math.ceil(length_pt * zoom)
+    if n == 0 and length_pt > 0 and zoom > 0:
+        return 1
+    return n
+
+
 def _zoom_within_pixel_limit(width_pt, height_pt):
     """整数寸法（切り上げ）の積が MAX_RENDER_PIXELS 以下になる倍率を返す。
 
@@ -158,6 +174,17 @@ def _zoom_within_pixel_limit(width_pt, height_pt):
     高さ 1e-300pt で MAX * w / h が inf になり math.floor(inf)
     が OverflowError、0 での除算で ZeroDivisionError）も拾って
     安全なフォールバック倍率を返す。
+
+    切り上げ画素数のアンダーフロー補正（監査 R2e）：
+    確認ループの画素数は _ceil_pixels で計算する。両辺とも正の
+    入力では真の画素数は正で、正確な算術での ceil は 1 以上に
+    なる。float64 の積がアンダーフローして 0.0 になった場合だけ
+    ceil が 0 を返すので、その場合は 1 に補正する。補正は正確な
+    算術の答えと一致する。ここでの保証は「この関数の計算する画素
+    数」についてのもので、fitz が実際に描画する pixmap の寸法
+    までは制御できない。縦横比が約 5e330 を超えると、float64 で
+    は短辺の積を 0 にせず長辺を上限内に収める倍率自体が存在し
+    ないため、その領域では実際の描画寸法はこの保証の範囲外である。
     """
     # 入口ガード：非正・非有限の入力は計算に入れない。
     if (not math.isfinite(width_pt) or not math.isfinite(height_pt)
@@ -174,11 +201,16 @@ def _zoom_within_pixel_limit(width_pt, height_pt):
         # 丸めで切り上げ寸法が目標を 1 だけ超えないよう、わずかに絞る。
         zoom *= (1.0 - 1e-9)
         for _ in range(4):
-            est_w = math.ceil(width_pt * zoom)
-            est_h = math.ceil(height_pt * zoom)
+            est_w = _ceil_pixels(width_pt, zoom)
+            est_h = _ceil_pixels(height_pt, zoom)
             if est_w * est_h <= MAX_RENDER_PIXELS:
                 return zoom
             zoom *= MAX_RENDER_PIXELS / (est_w * est_h)
+            if not (zoom > 0.0) or not math.isfinite(zoom):
+                # 縮小で倍率が 0・非有限になった。理論的境界（縦横比
+                # 約 5e330）を超える領域では収束しないため、ループを
+                # 抜けてフォールバック倍率へ。
+                break
     except (OverflowError, ValueError, ZeroDivisionError):
         # 極小値（例：1e-300pt 級）などで中間計算が inf・nan に
         # なった場合。倍率の上限保証ではなく計算の堅牢化のため、

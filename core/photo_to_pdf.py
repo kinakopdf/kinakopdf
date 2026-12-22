@@ -446,7 +446,10 @@ def _one_pixel_dpi(width_pt: float, height_pt: float) -> float:
     掛けている。浮動小数点の丸めで 1px をわずかに超えないよう
     (1.0 - 1e-9) だけ絞る。辺が極小で割り算がオーバーフロー
     する場合や、不正な寸法の場合は 1.0 を返す（その場合も
-    各辺は 0px か 1px にしかならない）。
+    各辺は 0px か 1px にしかならない）。画素数は _ceil_pixels
+    で計算するため、float64 のアンダーフローで切り上げが 0 に
+    なる辺は 1 に補正され、正の寸法では両辺とも 1px になる。
+    この関数の戻り値（dpi）自体は変えていない（監査 R2e）。
     """
     longest = max(width_pt, height_pt)
     if math.isfinite(longest) and longest > 0:
@@ -454,6 +457,25 @@ def _one_pixel_dpi(width_pt: float, height_pt: float) -> float:
         if math.isfinite(dpi) and dpi > 0:
             return dpi
     return 1.0
+
+
+def _ceil_pixels(pt: float, dpi: float) -> int:
+    """pt を dpi で描画したときの切り上げ後の画素数を返す。
+
+    pt > 0 かつ dpi > 0 なら 1 以上を返す。正確な算術では正の値の
+    切り上げは必ず 1 以上になるが、float64 では pt*dpi/72 が
+    アンダーフローして 0.0 になり math.ceil(0.0) == 0 になる場合が
+    ある（監査 R2e【中】：1e-165pt × 7.2e-164dpi / 72）。その場合
+    は真の値が正であることが分かっているため 1 に補正する。
+    pt <= 0 または dpi <= 0 の場合は補正せず math.ceil の結果を
+    そのまま返す。なおこの補正は「この関数が計算する画素数」に
+    ついての保証で、fitz が実際に描画する pixmap の寸法までは
+    制御できない。
+    """
+    px = pt * dpi / 72.0
+    if px == 0.0 and pt > 0 and dpi > 0:
+        return 1
+    return math.ceil(px)
 
 
 def _dpi_within_pixel_limit(width_pt: float, height_pt: float,
@@ -471,9 +493,18 @@ def _dpi_within_pixel_limit(width_pt: float, height_pt: float,
 
     保証：width_pt・height_pt が正の有限値で max_pixels が 1
     以上なら、戻り値の dpi で切り上げた画素数の積は必ず
-    max_pixels 以下になり、両辺とも 1px 以上になる。直接計算で
-    収まらなかった場合や、直接計算が 0・nan になった場合は、
-    最終フォールバックとして両辺が 1px 以下になる dpi
+    max_pixels 以下になり、両辺とも 1px 以上になる。画素数は
+    _ceil_pixels で計算する。float64 のアンダーフローで切り上げ
+    が 0 になる辺は 1 に補正するため（監査 R2e【中】：約1e330倍
+    の縦横比で 0 画素になっていた）、この保証は構成上つねに真に
+    なる。ただしこの保証は「この関数が計算する画素数」について
+    のもので、fitz が実際に描画する pixmap の寸法までは制御
+    できない。なお縦横比が約 5e330 を超えると、float64 では短辺
+    を 0 にせず長辺を上限内に収める dpi 自体が存在しなくなる
+    （理論的境界。その領域では補正後の計算値は 1px になるが、
+    実際の描画寸法は保証できない）。
+    直接計算で収まらなかった場合や、直接計算が 0・nan になった
+    場合は、最終フォールバックとして両辺が 1px 以下になる dpi
     （_one_pixel_dpi）を返すため、上限超過や 0 画素にはならない
     （監査 R2d A-2：約1e21倍の縦横比で上限を 6,172 画素超過、
     約1e30倍の縦横比で判別式の桁落ちにより dpi=0.0・0画素）。
@@ -495,9 +526,11 @@ def _dpi_within_pixel_limit(width_pt: float, height_pt: float,
         dpi = min(target_w * 72.0 / width_pt, target_h * 72.0 / height_pt)
         dpi *= (1.0 - 1e-9)
         # 切り上げ後の整数画素数で確認し、超える場合は下げ直す。
+        # 画素数は _ceil_pixels で計算する（アンダーフローで 0 に
+        # なる辺を 1 に補正する。監査 R2e【中】）。
         for _ in range(4):
-            pw = math.ceil(width_pt * dpi / 72.0)
-            ph = math.ceil(height_pt * dpi / 72.0)
+            pw = _ceil_pixels(width_pt, dpi)
+            ph = _ceil_pixels(height_pt, dpi)
             if 0 < pw * ph <= max_pixels:
                 return dpi
             dpi *= math.sqrt(max_pixels / (pw * ph))
@@ -517,8 +550,8 @@ def _dpi_within_pixel_limit(width_pt: float, height_pt: float,
             return _one_pixel_dpi(width_pt, height_pt)
         # 浮動小数点誤差の保険：確認して超えていればさらに下げる。
         for _ in range(4):
-            pw = math.ceil(width_pt * dpi / 72.0)
-            ph = math.ceil(height_pt * dpi / 72.0)
+            pw = _ceil_pixels(width_pt, dpi)
+            ph = _ceil_pixels(height_pt, dpi)
             if pw * ph <= max_pixels:
                 break
             dpi *= math.sqrt(max_pixels / (pw * ph))
@@ -529,8 +562,8 @@ def _dpi_within_pixel_limit(width_pt: float, height_pt: float,
             return _one_pixel_dpi(width_pt, height_pt)
         # 最終確認：上限超過のまま、または 0 画素のままなら
         # 最終フォールバックに落とす。
-        pw = math.ceil(width_pt * dpi / 72.0)
-        ph = math.ceil(height_pt * dpi / 72.0)
+        pw = _ceil_pixels(width_pt, dpi)
+        ph = _ceil_pixels(height_pt, dpi)
         if pw <= 0 or ph <= 0 or pw * ph > max_pixels:
             return _one_pixel_dpi(width_pt, height_pt)
         return dpi
@@ -564,15 +597,22 @@ def page_render_dpi(width_pt: float, height_pt: float,
         return float(target_dpi)
     dpi = min(float(target_dpi), max_dim * 72.0 / longest_pt)
     if max_pixels > 0 and width_pt > 0 and height_pt > 0:
-        dpi_by_pixels = 72.0 * math.sqrt(max_pixels / (width_pt * height_pt))
+        # sqrt(max/(w*h)) を sqrt(max)/sqrt(w)/sqrt(h) と書く。
+        # w*h を先に作ると 1e-200pt 級の両辺でアンダーフローして
+        # 0.0 になり ZeroDivisionError になるため（監査 R2e の
+        # ランダム掃引で判明）。数学的には同じ値。
+        dpi_by_pixels = (72.0 * math.sqrt(max_pixels)
+                         / math.sqrt(width_pt) / math.sqrt(height_pt))
         dpi = min(dpi, dpi_by_pixels)
         # dpi から整数画素への丸めで上限をわずかに超えることがある
         # ため（4000×4000pt で実測 4899×4899＝24,000,201画素）、
         # 切り上げ寸法で確認し、超える場合は下げ直す。4回で
-        # 収まらなければ直接計算で上限を保証する。
+        # 収まらなければ直接計算で上限を保証する。画素数は
+        # _ceil_pixels で計算する（アンダーフローで 0 になる辺を
+        # 1 に補正する。監査 R2e【中】）。
         for _ in range(4):
-            pw = math.ceil(width_pt * dpi / 72.0)
-            ph = math.ceil(height_pt * dpi / 72.0)
+            pw = _ceil_pixels(width_pt, dpi)
+            ph = _ceil_pixels(height_pt, dpi)
             if pw * ph <= max_pixels:
                 break
             dpi *= math.sqrt(max_pixels / (pw * ph))
@@ -587,8 +627,8 @@ def page_render_dpi(width_pt: float, height_pt: float,
     # 14400pt正方形 18.0dpi）は下限に届かないため挙動は変わらない。
     if (dpi < 1e-6 and math.isfinite(width_pt)
             and math.isfinite(height_pt)):
-        pw = math.ceil(width_pt * 1e-6 / 72.0)
-        ph = math.ceil(height_pt * 1e-6 / 72.0)
+        pw = _ceil_pixels(width_pt, 1e-6)
+        ph = _ceil_pixels(height_pt, 1e-6)
         if 0 < pw * ph <= max_pixels:
             return 1e-6
     return dpi
