@@ -364,6 +364,7 @@ class _RegionOcrWorker(QRunnable):
         remove_lines: bool,
         numeric_only: bool,
         cancel_event: threading.Event,
+        download_confirmed: bool = False,
     ):
         super().__init__()
         self.raw_qimg = raw_qimg.copy()
@@ -372,6 +373,7 @@ class _RegionOcrWorker(QRunnable):
         self.remove_lines = remove_lines
         self.numeric_only = numeric_only
         self.cancel_event = cancel_event
+        self.download_confirmed = download_confirmed
         self.signals = _RegionOcrWorkerSignals()
 
     def run(self):
@@ -393,6 +395,7 @@ class _RegionOcrWorker(QRunnable):
                 fix_numeric=True,
                 cancel_event=self.cancel_event,
                 numeric_only=self.numeric_only,
+                download_confirmed=self.download_confirmed,
             ) or []
 
             if not chunks and not self.cancel_event.is_set():
@@ -408,6 +411,7 @@ class _RegionOcrWorker(QRunnable):
                         fix_numeric=True,
                         cancel_event=self.cancel_event,
                         numeric_only=self.numeric_only,
+                        download_confirmed=self.download_confirmed,
                     ) or []
                     if alt_chunks:
                         chunks = alt_chunks
@@ -697,6 +701,7 @@ class DirectViewerRegionOCRController(QObject):
         # 確認なしで約151MBのダウンロードが始まる迂回路だった（監査 B-2）。
         # OCRダイアログと同じ確認を先に出し、断られたら始めない。
         if not confirm_model_download(self.main_window):
+            self.toast.show_result("（範囲OCRを中止しました）", "範囲OCR中止")
             return
 
         self._cancel_running_ocr()
@@ -777,6 +782,9 @@ class DirectViewerRegionOCRController(QObject):
             remove_lines=self.toast.chk_lines.isChecked(),
             numeric_only=numeric_only,
             cancel_event=self._cancel_event,
+            # 確認ダイアログは上で済ませてある。承認済みであることを
+            # ワーカーへ渡す（_ensure_engine の安全網が承認なしの取得を止める）。
+            download_confirmed=True,
         )
         worker.signals.finished.connect(
             self._on_async_ocr_finished, Qt.ConnectionType.QueuedConnection

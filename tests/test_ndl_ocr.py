@@ -114,7 +114,7 @@ class TestBatchWithFakePipeline(unittest.TestCase):
         self._orig_ocr_mod = sys.modules.get("ocr")
         sys.modules["ocr"] = fake_ocr
         self._orig_ensure = ndl_ocr._ensure_engine
-        ndl_ocr._ensure_engine = lambda cancel_event=None: (
+        ndl_ocr._ensure_engine = lambda *a, **k: (
             object(), object(), object(), object())
 
     def tearDown(self):
@@ -252,7 +252,7 @@ class TestEngineLoadCancel(unittest.TestCase):
         self._orig_error = ndl_ocr._load_error
         self._release = threading.Event()
 
-        def slow_load():
+        def slow_load(cancel_event=None):
             # ダウンロード中のふりをして待つ（テスト側が解放するまで）
             self._release.wait(timeout=30)
             return (object(), object(), object(), object())

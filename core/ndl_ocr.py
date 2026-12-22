@@ -50,6 +50,54 @@ class EngineLoadCancelled(RuntimeError):
     """OCRエンジンの準備（モデル取得・読み込み）を中止したこと。"""
 
 
+class ModelDownloadConfirmationRequired(RuntimeError):
+    """モデル取得の確認が済んでいないのにダウンロードが必要になった。
+
+    呼び出し側は ui.ocr_model_confirm.confirm_model_download() で
+    ユーザーの承認を取ってから download_confirmed=True で呼び直すこと。
+    これが、確認をし忘れた呼び出し経路に対する安全網になる
+    （承認なしに約151MBのダウンロードが始まるのを防ぐ）。
+    """
+
+    def __init__(self, info: Optional[Dict[str, Any]] = None):
+        self.info = info
+        files = (info or {}).get("files") or []
+        self.missing = list(files)
+        if info is not None:
+            super().__init__(
+                "OCR用モデルのダウンロードが確認されていません。"
+                f"国会図書館のサーバーから約{info.get('total_mb', '?')}MBの"
+                "モデルを取得します。ダウンロードする場合は確認ダイアログで"
+                "承認してください。"
+            )
+        else:
+            super().__init__(
+                "OCR用モデルの不足状況が確認できなかったため、"
+                "ダウンロードを行いません。"
+            )
+
+
+def _prepare_model_cache_dir() -> None:
+    """キャッシュ置き場をあらかじめ作り、他人から読めない権限にしておく。
+
+    ライブラリ側は cache.mkdir(parents=True, exist_ok=True) で作るだけで
+    権限を指定しないため、呼び出し側で先に 0o700 で作る（監査 U2b 低1）。
+    すでに存在する場合は権限だけ 0o700 にそろえる。作れなくても
+    ライブラリ側が作り直すので、失敗は無視して続ける。
+    Windows では Unix 権限の意味がないため何もしない。
+    """
+    if os.name == "nt":
+        return
+    try:
+        from model_download import model_cache_dir
+
+        cache = model_cache_dir()
+        cache.mkdir(parents=True, exist_ok=True)
+        os.chmod(cache, 0o700)
+    except Exception:
+        pass
+
+
 # エンジン読み込み用の別スレッドと、その失敗内容。_ensure_engine が
 # 読み込みを別スレッドで行い、待つ間はキャンセルを確認できるようにする。
 _LOAD_THREAD_LOCK = threading.Lock()
@@ -150,13 +198,26 @@ def _resolve_model_path(filename: str, expected_hash: str) -> str:
     return str(get_model_path(filename, expected_hash, _ndl_base_dir() / "model"))
 
 
-def _load_engine_sync() -> Tuple[Any, Any, Any, Any]:
+def _cancelled(cancel_event: Optional[threading.Event]) -> bool:
+    """キャンセル合図（全体またはこの処理分）が出ているか。"""
+    return _GLOBAL_CANCEL.is_set() or (
+        cancel_event is not None and cancel_event.is_set())
+
+
+def _load_engine_sync(
+    cancel_event: Optional[threading.Event] = None,
+) -> Tuple[Any, Any, Any, Any]:
     """検出器と認識器を読み込む本体（初回だけモデル取得と読み込みで時間がかかる）。
 
     _ensure_engine から別スレッドで呼ぶ。モデルが欠けている場合は
     model_download.get_model_path が国会図書館のサーバーから
     ダウンロードする（確認ダイアログは呼び出し側＝ダイアログが
-    _ensure_engine の前に missing_model_info() で出す）。
+    _ensure_engine の前に出す。承認なしの取得は _ensure_engine の
+    安全網で止める）。
+
+    cancel_event が立ったら、モデル1件の取得が終わるたびに確認して
+    次の取得へ進まず EngineLoadCancelled を出す。取得中の1件分の
+    通信はライブラリ側に中断の仕組みがなく止められない。
     """
     global _ENGINE
     if _ENGINE is not None:
@@ -164,6 +225,8 @@ def _load_engine_sync() -> Tuple[Any, Any, Any, Any]:
     with _ENGINE_LOCK:
         if _ENGINE is not None:
             return _ENGINE
+        if _cancelled(cancel_event):
+            raise EngineLoadCancelled("OCRエンジンの準備を中止しました。")
         try:
             import ocr as ndl
             from model_download import MODELS
@@ -176,13 +239,21 @@ def _load_engine_sync() -> Tuple[Any, Any, Any, Any]:
         paths: Dict[str, str] = {}
         try:
             for key, (filename, expected_hash) in MODELS.items():
+                if _cancelled(cancel_event):
+                    raise EngineLoadCancelled(
+                        "OCRエンジンの準備を中止しました。")
                 paths[key] = _resolve_model_path(filename, expected_hash)
+        except EngineLoadCancelled:
+            raise
         except Exception as exc:
             raise RuntimeError(
                 "OCR用モデルの取得に失敗しました。"
                 "初回は国会図書館のサーバーからモデルをダウンロードするため、"
                 "インターネット接続が必要です。"
             ) from exc
+
+        if _cancelled(cancel_event):
+            raise EngineLoadCancelled("OCRエンジンの準備を中止しました。")
 
         args = SimpleNamespace(
             det_weights=paths["det_weights"],
@@ -214,40 +285,64 @@ def _load_engine_sync() -> Tuple[Any, Any, Any, Any]:
         return _ENGINE
 
 
-def _load_engine_in_background() -> None:
+def _load_engine_in_background(
+    cancel_event: Optional[threading.Event] = None,
+) -> None:
     """_load_engine_sync を別スレッドで実行し、失敗内容を保持する。"""
     global _load_error
     try:
-        _load_engine_sync()
+        _load_engine_sync(cancel_event)
     except BaseException as exc:  # noqa: BLE001 - 呼び出し側へ渡すため保持する
         _load_error = exc
 
 
-def _ensure_engine(cancel_event: Optional[threading.Event] = None) -> Tuple[Any, Any, Any, Any]:
+def _ensure_engine(
+    cancel_event: Optional[threading.Event] = None,
+    download_confirmed: bool = False,
+) -> Tuple[Any, Any, Any, Any]:
     """検出器と認識器を読み込む（初回だけモデル取得と読み込みで時間がかかる）。
 
     読み込みは別スレッドで行い、待つ間は cancel_event を確認する。
     中止された場合は EngineLoadCancelled を送出する（監査 B-2：
     以前は _ensure_engine が cancel_event を取らず、ダウンロード中の
-    中止ができなかった）。ダウンロード自体は裏で続くことがある
+    中止ができなかった）。読み込みスレッド側もモデル1件ごとに
+    キャンセルを確認するため、中止したあと次のモデルの取得には進まない。
+    取得中の1件分の通信は裏で最後まで続くことがある
     （model_download のダウンロードループは中断できないため）。
     裏で終われば、次回はモデルが揃った状態で始まる。
+
+    download_confirmed=True の場合だけモデル取得（ダウンロード）を
+    行う。承認なしに取得が必要な場合は ModelDownloadConfirmationRequired
+    を出す（確認をし忘れた呼び出し経路に対する安全網）。
     """
     global _load_thread, _load_error
     if _ENGINE is not None:
         return _ENGINE
+    if _cancelled(cancel_event):
+        raise EngineLoadCancelled("OCRエンジンの準備を中止しました。")
     with _LOAD_THREAD_LOCK:
         if _load_thread is None or not _load_thread.is_alive():
+            # 安全網：ダウンロードが必要なのに承認が済んでいなければ止める。
+            try:
+                missing = missing_model_info()
+            except Exception:
+                # 不足の有無が分からないまま進むと、確認なしで約151MBの
+                # ダウンロードが始まるおそれがある。分からない場合は止める。
+                raise ModelDownloadConfirmationRequired(None)
+            if missing is not None and not download_confirmed:
+                raise ModelDownloadConfirmationRequired(missing)
+            if missing is not None:
+                _prepare_model_cache_dir()
             _load_error = None
             _load_thread = threading.Thread(
-                target=_load_engine_in_background, daemon=True,
+                target=_load_engine_in_background,
+                args=(cancel_event,), daemon=True,
                 name="ndl-ocr-engine-load")
             _load_thread.start()
         thread = _load_thread
     while thread.is_alive():
         thread.join(timeout=0.1)
-        if _GLOBAL_CANCEL.is_set() or (
-                cancel_event is not None and cancel_event.is_set()):
+        if _cancelled(cancel_event):
             raise EngineLoadCancelled("OCRエンジンの準備を中止しました。")
     if _load_error is not None:
         raise _load_error
@@ -325,13 +420,17 @@ def run_ndl_ocr_batch_on_qimages(
     cancel_event: Optional[threading.Event] = None,
     progress_callback: Optional[Callable[[int], None]] = None,
     numeric_only: bool = False,
+    download_confirmed: bool = False,
 ) -> List[List[Dict[str, Any]]]:
     """複数ページ分の画像を NDLOCR-Lite で読み取り、ページごとの chunk 一覧を返す。
 
     呼び出し形式は run_windows_ocr_batch_on_qimages とそろえてある。
     キャンセルはページ単位で受け付ける（1ページの推論が終わるまでは待つ）。
     エンジン準備（初回のモデル取得・読み込み）中の中止も受け付ける。
-    その場合は空リストを返し、ダウンロード自体は裏で続くことがある。
+    その場合は空リストを返し、取得中の1件分のダウンロードだけ裏で続く
+    ことがある（次のモデルからは止まる）。
+    モデル取得（ダウンロード）は download_confirmed=True の場合だけ行う。
+    承認なしに取得が必要な場合は ModelDownloadConfirmationRequired が出る。
     """
     if not qimages or _GLOBAL_CANCEL.is_set() or (
         cancel_event is not None and cancel_event.is_set()
@@ -345,9 +444,10 @@ def run_ndl_ocr_batch_on_qimages(
     detector, recognizer30, recognizer50, recognizer100 = None, None, None, None
     try:
         detector, recognizer30, recognizer50, recognizer100 = _ensure_engine(
-            cancel_event)
+            cancel_event=cancel_event, download_confirmed=download_confirmed)
     except EngineLoadCancelled:
-        # エンジン準備中の中止。ダウンロード自体は裏で続くことがある。
+        # エンジン準備中の中止。取得中の1件分のダウンロードだけ裏で続く
+        # ことがある（次のモデルからは止まる）。
         return []
 
     import ocr as ndl
@@ -402,11 +502,12 @@ def run_ndl_ocr_on_qimage(
     fix_numeric: bool = True,
     cancel_event: Optional[threading.Event] = None,
     numeric_only: bool = False,
+    download_confirmed: bool = False,
 ) -> List[Dict[str, Any]]:
     if qimg.isNull() or qimg.width() <= 0 or qimg.height() <= 0:
         return []
     batch_res = run_ndl_ocr_batch_on_qimages(
         [qimg], fix_numeric=fix_numeric, cancel_event=cancel_event,
-        numeric_only=numeric_only,
+        numeric_only=numeric_only, download_confirmed=download_confirmed,
     )
     return batch_res[0] if batch_res else []

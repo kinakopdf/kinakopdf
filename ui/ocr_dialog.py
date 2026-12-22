@@ -64,11 +64,13 @@ class _OcrTestWorker(QRunnable):
         cleaned_img: QImage,
         fix_numeric: bool,
         cancel_event: threading.Event,
+        download_confirmed: bool = False,
     ):
         super().__init__()
         self.cleaned_img = cleaned_img.copy()
         self.fix_numeric = fix_numeric
         self.cancel_event = cancel_event
+        self.download_confirmed = download_confirmed
         self.signals = _OcrTestSignals()
 
     def run(self):
@@ -77,6 +79,7 @@ class _OcrTestWorker(QRunnable):
                 self.cleaned_img,
                 fix_numeric=self.fix_numeric,
                 cancel_event=self.cancel_event,
+                download_confirmed=self.download_confirmed,
             )
             if self.cancel_event.is_set():
                 self.signals.finished.emit([], "", True)
@@ -109,6 +112,7 @@ class _BatchApplyWorker(QRunnable):
         fix_num: bool,
         render_dpi: int,
         cancel_event: threading.Event,
+        download_confirmed: bool = False,
     ):
         super().__init__()
         self.source_pdf_bytes = source_pdf_bytes
@@ -120,6 +124,7 @@ class _BatchApplyWorker(QRunnable):
         self.fix_num = fix_num
         self.render_dpi = max(200, int(render_dpi))
         self.cancel_event = cancel_event
+        self.download_confirmed = download_confirmed
         self.signals = _BatchApplySignals()
 
     BATCH_SIZE = 3
@@ -197,6 +202,7 @@ class _BatchApplyWorker(QRunnable):
                         fix_numeric=self.fix_num,
                         cancel_event=self.cancel_event,
                         progress_callback=_on_ocr_page_done,
+                        download_confirmed=self.download_confirmed,
                     )
                     if self.cancel_event.is_set():
                         _cancel_and_finish()
@@ -798,6 +804,7 @@ class ScanCleanOcrDialog(QDialog):
         # 確認なしで約151MBのダウンロードが始まる迂回路だった（監査 B-2）。
         # メインのOCR実行と同じ確認を先に出し、断られたら始めない。
         if not self._confirm_model_download():
+            self.txt_ocr_preview.setPlainText("（OCRテストを中止しました）")
             return
 
         self._clear_ocr_overlay_boxes()
@@ -809,6 +816,7 @@ class ScanCleanOcrDialog(QDialog):
             self._cleaned_qimg,
             fix_numeric=self.chk_fix_num.isChecked(),
             cancel_event=self._test_cancel_event,
+            download_confirmed=True,
         )
         worker.signals.finished.connect(
             self._on_test_ocr_finished, Qt.ConnectionType.QueuedConnection
@@ -882,6 +890,9 @@ class ScanCleanOcrDialog(QDialog):
         # OCR を使う場合、モデルが不足していると初回に国会図書館の
         # サーバーからダウンロードが発生する（監査 B-2）。始める前に
         # 通信先・サイズを伝えて確認する。断られたら処理を始めない。
+        # 確認が済んだことはワーカーへ download_confirmed=True で渡す
+        # （_ensure_engine の安全網が承認なしの取得を止める）。
+        download_confirmed = True
         if self._pending_need_ocr and not self._confirm_model_download():
             return
 
@@ -928,6 +939,7 @@ class ScanCleanOcrDialog(QDialog):
             fix_num=fix_num,
             render_dpi=self._render_dpi,
             cancel_event=self._batch_cancel_event,
+            download_confirmed=download_confirmed,
         )
         worker.signals.progress.connect(
             self._on_batch_progress, Qt.ConnectionType.QueuedConnection
