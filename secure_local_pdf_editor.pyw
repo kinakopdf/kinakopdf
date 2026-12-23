@@ -12,6 +12,7 @@ Secure Local PDF Editor - メインエントリポイント
 """
 import os
 import sys
+import threading
 import traceback
 
 from PyQt6.QtCore import QEvent, Qt, QTimer
@@ -89,6 +90,18 @@ class PDFEditorApplication(QApplication):
             QTimer.singleShot(50, lambda p=filepath: win.open_file_from_path(p))
 
 
+def _show_error_dialog(message: str):
+    """メインスレッド上で安全にエラーダイアログを表示する"""
+    app = QApplication.instance()
+    if app is not None:
+        active_win = app.activeWindow()
+        QMessageBox.critical(
+            active_win,
+            "エラーが発生しました",
+            f"処理中にエラーが発生しましたが、編集中のデータは維持されています。\n\n{message}",
+        )
+
+
 def _global_exception_hook(exctype, value, tb):
     """万が一予期せぬ例外が発生してもアプリごと強制終了せずエラー内容を表示して作業データを守る"""
     err_msg = "".join(traceback.format_exception(exctype, value, tb))
@@ -98,13 +111,20 @@ def _global_exception_hook(exctype, value, tb):
         except Exception:
             pass
     app = QApplication.instance()
-    if app is not None:
-        active_win = app.activeWindow()
-        QMessageBox.critical(
-            active_win,
-            "エラーが発生しました",
-            f"処理中にエラーが発生しましたが、編集中のデータは維持されています。\n\n{value}",
-        )
+    if app is None:
+        return
+    msg_text = str(value)
+    # メインスレッドなら直接表示、サブスレッドならメインスレッドのイベントキューへ送る
+    # （ワーカースレッドから直接 QMessageBox を出すとクラッシュするため）。
+    if threading.current_thread() is threading.main_thread():
+        _show_error_dialog(msg_text)
+    else:
+        QTimer.singleShot(0, app, lambda m=msg_text: _show_error_dialog(m))
+
+
+def _threading_exception_hook(args):
+    """Python 3.8以降のサブスレッド例外用フック"""
+    _global_exception_hook(args.exc_type, args.exc_value, args.exc_traceback)
 
 
 def main():
@@ -118,6 +138,7 @@ def main():
     except Exception:
         pass
     sys.excepthook = _global_exception_hook
+    threading.excepthook = _threading_exception_hook
     try:
         from core.ocr_cleaner import cleanup_stale_ocr_temp_dirs
         cleanup_stale_ocr_temp_dirs(max_age_sec=300.0)
