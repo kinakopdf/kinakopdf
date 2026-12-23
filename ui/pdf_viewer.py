@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """高DPI対応PDFページキャンバス (PDFViewer) およびピクセル等倍描画アイテム"""
+import os
 import copy
 import math
 import time
@@ -322,6 +323,7 @@ class PDFViewer(QGraphicsView):
     pagesUpdated = pyqtSignal(object)
     pageSelectionChanged = pyqtSignal(int)
     filesDroppedOnViewer = pyqtSignal(list)
+    folderDroppedOnViewer = pyqtSignal(str)
     fontSizeChanged = pyqtSignal(float)
     drawWidthChanged = pyqtSignal(float)
     colorChanged = pyqtSignal(tuple)
@@ -3807,7 +3809,10 @@ class PDFViewer(QGraphicsView):
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls():
             for url in event.mimeData().urls():
-                if url.isLocalFile() and url.toLocalFile().lower().endswith(".pdf"):
+                if not url.isLocalFile():
+                    continue
+                local = url.toLocalFile()
+                if local.lower().endswith(".pdf") or os.path.isdir(local):
                     event.acceptProposedAction()
                     return
         super().dragEnterEvent(event)
@@ -3828,6 +3833,19 @@ class PDFViewer(QGraphicsView):
             if paths:
                 event.acceptProposedAction()
                 QTimer.singleShot(0, lambda p=paths: self.filesDroppedOnViewer.emit(p))
+                return
+            folders = [
+                url.toLocalFile()
+                for url in event.mimeData().urls()
+                if url.isLocalFile() and os.path.isdir(url.toLocalFile())
+            ]
+            if folders:
+                event.acceptProposedAction()
+                # 複数フォルダの同時ドロップは全件処理する（1件ずつ順に読み込む）。
+                for folder in folders:
+                    QTimer.singleShot(
+                        0, lambda f=folder: self.folderDroppedOnViewer.emit(f)
+                    )
                 return
         super().dropEvent(event)
 
