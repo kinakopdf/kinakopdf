@@ -516,9 +516,14 @@ class MainWindow(QMainWindow):
             act_default_app.triggered.connect(self.setup_as_default_pdf_app)
             act_default_app.setToolTip("Windowsの既定のPDFアプリに登録します")
             self.act_default_app = act_default_app
+            # アンカーは最後のもの（scroll_sep）にする。レジストリへの
+            # 登録は最後なので、more_btn（最初のグループ）にすると
+            # バーへ戻したときの並びが登録順と食い違い、Windows だけで
+            # test_anchor_order_preserved が崩れる。既定は "more" の
+            # ため、この変更で既定の見た目は変わらない。
             self._register_movable(
                 "default_app", act_default_app, "⚙ 既定アプリに設定", "more",
-                top_toolbar, "more_btn",
+                top_toolbar, "scroll_sep",
             )
 
         # 「🧰 その他」メニューの末尾には、配置を自分で変えるための

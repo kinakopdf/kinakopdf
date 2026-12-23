@@ -155,8 +155,12 @@ class TestExtractSelectedPages(_WindowTestBase):
             self.assertEqual(len(check), 2)
             text0 = check[0].get_text()
             self.assertIn("KEEP_ME", text0)
-            # 追加したテキスト注釈が焼き込まれている
-            self.assertIn("ADDED_NOTE", text0)
+            # 追加したテキスト注釈が焼き込まれている。
+            # Windows の游ゴシックで焼き込んだ "_" は、PyMuPDF の抽出で
+            # 結合文字 U+0332＋空白になることがある（フォント由来の抽出の
+            # 癖）。注釈の文字自体は入っているため、比較前に正規化する。
+            norm0 = text0.replace("\u0332", "_").replace(" ", "")
+            self.assertIn("ADDED_NOTE", norm0)
             # 墨消しした文字は抽出後のPDFに残っていない
             self.assertNotIn("SECRET_WORD", check[1].get_text())
         finally:

@@ -45,9 +45,12 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a python -m pytest tests/test_text_select.py $(ls tests/test_*.py | grep -v test_text_select) -q
+            xvfb-run -a python -u -m pytest tests/test_text_select.py $(ls tests/test_*.py | grep -v test_text_select) -q
           else
-            python -m pytest tests/test_text_select.py $(ls tests/test_*.py | grep -v test_text_select) -q
+            python -u -m pytest tests/test_text_select.py $(ls tests/test_*.py | grep -v test_text_select) -q
           fi
         env:
           QT_QPA_PLATFORM: offscreen
+          # Windows でプロセスごと死ぬ不具合が出たとき、最後のテストと
+          # 故障時のスタックが見えるようにする（-u は無バッファ出力）。
+          PYTHONFAULTHANDLER: "1"
