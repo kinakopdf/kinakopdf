@@ -30,7 +30,9 @@
 #   初回ビルド前にこの2つを置くこと。全文は各公式配布物からコピーする。
 # - PyInstaller は CI の中だけで使うビルド道具で、アプリ本体の依存は増えない。
 # 未検証の点:
-# - exe の実機（Windows PC）での起動は未確認。Release 後に MIWA の Windows PC で確認する。
+# - exe の起動は GitHub Actions の Windows ランナーでスクショ付きで確認する
+#   （下の「Screenshot the app on Windows」手順。2026-12-23追加）。
+#   MIWA の Windows PC での確認は、実機の操作感の確認として別に残る。
 # - PyInstaller の --onefile は起動が少し遅くなる。気になる場合は --onedir に変える。
 # - OCR は Windows 専用（既知の注意書き通り）。exe 化してもその点は変わらない。
 name: build-exe
@@ -69,6 +71,68 @@ jobs:
         run: |
           dir dist
           if (-not (Test-Path dist\KinakoPDF.exe)) { throw "KinakoPDF.exe was not built" }
+      - name: Set display to Full HD (1920x1080)
+        shell: powershell
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          Start-Sleep -Seconds 5
+          Add-Type -AssemblyName System.Windows.Forms
+          $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          Write-Host "Primary screen: $($bounds.Width)x$($bounds.Height)"
+          if ($bounds.Width -ne 1920 -or $bounds.Height -ne 1080) { throw "Display is $($bounds.Width)x$($bounds.Height), not 1920x1080" }
+      - name: Screenshot the app on Windows
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public class Win32 {
+            [DllImport("user32.dll")]
+            public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+          }
+          "@
+          function Save-Screenshot($path) {
+            $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height)
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          $p = Start-Process -FilePath dist\KinakoPDF.exe -ArgumentList "tests\screenshot-sample.pdf" -PassThru
+          # --onefile の場合、Start-Process が返すのは展開用の親プロセスで
+          # ウィンドウを持たないため、タイトルで実際のアプリのウィンドウを探す
+          # タイトルは「きなこPDF (Secure Local PDF Editor)」から始まるため
+          # 先頭一致ではなく "*Secure Local PDF Editor*" で探す
+          $hwnd = 0
+          $win = $null
+          for ($i = 0; $i -lt 60 -and $hwnd -eq 0; $i++) {
+            Start-Sleep -Seconds 1
+            $win = Get-Process | Where-Object { $_.MainWindowTitle -like "*Secure Local PDF Editor*" } | Select-Object -First 1
+            if ($win) { $hwnd = $win.MainWindowHandle }
+          }
+          # 60秒待ってもウィンドウが出なければ、起動の失敗として止める
+          if ($hwnd -eq 0) { throw "App window not found within 60 seconds" }
+          [Win32]::ShowWindow($hwnd, 3)
+          Start-Sleep -Seconds 5
+          Save-Screenshot "$pwd\screenshot-1.png"
+          Start-Sleep -Seconds 45
+          # 45秒後にウィンドウが消えていたら、起動直後に落ちた失敗として止める
+          $win2 = Get-Process | Where-Object { $_.MainWindowTitle -like "*Secure Local PDF Editor*" } | Select-Object -First 1
+          if (-not $win2) { throw "App window disappeared (app may have crashed)" }
+          Save-Screenshot "$pwd\screenshot-2.png"
+          if ($win) { Stop-Process -Id $win.Id -Force -ErrorAction SilentlyContinue }
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      - name: Upload screenshot as a build artifact (kept 30 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: KinakoPDF-windows-screenshot
+          path: |
+            screenshot-1.png
+            screenshot-2.png
+          retention-days: 30
       - name: Upload exe as a build artifact (kept 30 days)
         uses: actions/upload-artifact@v4
         with:
