@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-スキャン用紙の色抜き（カラー網掛け・色枠線・点々消去）＆ NDLOCR-Lite プレビューダイアログ
+スキャン用紙の色抜き（カラー網掛け・色枠線・点々消去）＆ Windows標準OCR プレビューダイアログ
 （QThreadPool による完全非同期ワーカースレッド実行・高精細プレビュー・全画面表示対応版）
 """
 import threading
@@ -45,8 +45,9 @@ from core.ocr_cleaner import (
     apply_cleaned_image_and_ocr_to_page,
     clean_scanned_qimage,
     render_page_to_qimage,
+    run_windows_ocr_batch_on_qimages,
+    run_windows_ocr_on_qimage,
 )
-from core.ocr_engine import run_ocr_batch_on_qimages, run_ocr_on_qimage
 
 PREVIEW_MAX_RENDER_PIXELS = 36_000_000
 
@@ -64,22 +65,19 @@ class _OcrTestWorker(QRunnable):
         cleaned_img: QImage,
         fix_numeric: bool,
         cancel_event: threading.Event,
-        download_confirmed: bool = False,
     ):
         super().__init__()
         self.cleaned_img = cleaned_img.copy()
         self.fix_numeric = fix_numeric
         self.cancel_event = cancel_event
-        self.download_confirmed = download_confirmed
         self.signals = _OcrTestSignals()
 
     def run(self):
         try:
-            chunks = run_ocr_on_qimage(
+            chunks = run_windows_ocr_on_qimage(
                 self.cleaned_img,
                 fix_numeric=self.fix_numeric,
                 cancel_event=self.cancel_event,
-                download_confirmed=self.download_confirmed,
             )
             if self.cancel_event.is_set():
                 self.signals.finished.emit([], "", True)
@@ -99,7 +97,7 @@ class _BatchApplySignals(QObject):
 
 
 class _BatchApplyWorker(QRunnable):
-    """対象ページ群の色抜き・NDLOCR-Lite・PDFページ構築をバックグラウンドで実行するワーカー"""
+    """対象ページ群の色抜き・Windows標準OCR・PDFページ構築をバックグラウンドで実行するワーカー"""
 
     def __init__(
         self,
@@ -112,7 +110,6 @@ class _BatchApplyWorker(QRunnable):
         fix_num: bool,
         render_dpi: int,
         cancel_event: threading.Event,
-        download_confirmed: bool = False,
     ):
         super().__init__()
         self.source_pdf_bytes = source_pdf_bytes
@@ -124,7 +121,6 @@ class _BatchApplyWorker(QRunnable):
         self.fix_num = fix_num
         self.render_dpi = max(200, int(render_dpi))
         self.cancel_event = cancel_event
-        self.download_confirmed = download_confirmed
         self.signals = _BatchApplySignals()
 
     BATCH_SIZE = 3
@@ -176,16 +172,9 @@ class _BatchApplyWorker(QRunnable):
 
                 ocr_results_list: List[Optional[List[Dict]]] = [None] * len(cleaned_images)
                 if self.need_ocr and cleaned_images:
-                    first_note = ""
-                    try:
-                        from core.ocr_engine import engine_ready
-                        if not engine_ready():
-                            first_note = "（初回はOCRの準備に少し時間がかかります）"
-                    except Exception:
-                        pass
                     self.signals.progress.emit(
                         batch_start,
-                        f"文字認識を実行中... ({batch_start + 1} / {num_targets}){first_note}",
+                        f"Windows標準OCRを実行中... ({batch_start + 1} / {num_targets})",
                     )
 
                     def _on_ocr_page_done(done_i: int, _bs=batch_start):
@@ -194,15 +183,14 @@ class _BatchApplyWorker(QRunnable):
                         next_i = min(num_targets, _bs + done_i + 1)
                         self.signals.progress.emit(
                             min(num_targets - 1, next_i - 1),
-                            f"文字認識を実行中... ({next_i} / {num_targets})",
+                            f"Windows標準OCRを実行中... ({next_i} / {num_targets})",
                         )
 
-                    batch_chunks = run_ocr_batch_on_qimages(
+                    batch_chunks = run_windows_ocr_batch_on_qimages(
                         cleaned_images,
                         fix_numeric=self.fix_num,
                         cancel_event=self.cancel_event,
                         progress_callback=_on_ocr_page_done,
-                        download_confirmed=self.download_confirmed,
                     )
                     if self.cancel_event.is_set():
                         _cancel_and_finish()
@@ -283,7 +271,7 @@ class _PreviewGraphicsView(QGraphicsView):
 
 
 class ScanCleanOcrDialog(QDialog):
-    """スキャン書類の色抜き・点々除去・NDLOCR-Liteダイアログ"""
+    """スキャン書類の色抜き・点々除去・Windows標準OCRダイアログ"""
 
     PRESETS = [
         (
@@ -316,7 +304,7 @@ class ScanCleanOcrDialog(QDialog):
             | Qt.WindowType.WindowMaximizeButtonHint
             | Qt.WindowType.WindowCloseButtonHint
         )
-        self.setWindowTitle("🧼 スキャン用紙の色抜き（カラー背景・点々消去）＆ OCR（国会図書館 NDLOCR-Lite）")
+        self.setWindowTitle("🧼 スキャン用紙の色抜き（カラー背景・点々消去）＆ Windows標準OCR")
         self.resize(1280, 820)
         self.setStyleSheet(
             "QDialog { background-color: #f6f7f9; color: #1a1a1a; }"
@@ -520,16 +508,16 @@ class ScanCleanOcrDialog(QDialog):
 
         right_layout.addWidget(grp_clean)
 
-        grp_ocr = QGroupBox("2. OCR（国会図書館 NDLOCR-Lite）＆ ページ反映オプション")
+        grp_ocr = QGroupBox("2. Windows標準OCR ＆ ページ反映オプション")
         ocr_layout = QVBoxLayout(grp_ocr)
 
         ocr_layout.addWidget(QLabel("実行内容:"))
         self.combo_action_mode = QComboBox()
         self.combo_action_mode.addItem(
-            "✨ 色抜き画像＋透明OCR文字も埋め込む（標準）", "both"
+            "🧼 色抜き（白黒クリーンアップ）画像のみページに反映する（標準）", "clean_only"
         )
         self.combo_action_mode.addItem(
-            "🧼 色抜き（白黒クリーンアップ）画像のみページに反映する（OCR文字は埋め込まない）", "clean_only"
+            "✨ 色抜き画像＋透明OCR文字も埋め込む", "both"
         )
         self.combo_action_mode.addItem(
             "🔎 ページの見た目（カラー）は変えず、透明OCR文字だけ埋め込む", "ocr_only"
@@ -800,23 +788,15 @@ class ScanCleanOcrDialog(QDialog):
             self.txt_ocr_preview.setPlainText("（OCRテストを中止しました）")
             return
 
-        # モデルが不足していると、ここから run_ocr_on_qimage を呼ぶと
-        # 確認なしで約151MBのダウンロードが始まる迂回路だった（監査 B-2）。
-        # メインのOCR実行と同じ確認を先に出し、断られたら始めない。
-        if not self._confirm_model_download():
-            self.txt_ocr_preview.setPlainText("（OCRテストを中止しました）")
-            return
-
         self._clear_ocr_overlay_boxes()
         self._test_cancel_event = threading.Event()
         self.btn_test_ocr.setText("⏳ OCR解析中... (クリックで中止)")
-        self.txt_ocr_preview.setPlainText("NDLOCR-Liteで文字を認識しています...")
+        self.txt_ocr_preview.setPlainText("Windows標準OCRで文字を認識しています...")
 
         worker = _OcrTestWorker(
             self._cleaned_qimg,
             fix_numeric=self.chk_fix_num.isChecked(),
             cancel_event=self._test_cancel_event,
-            download_confirmed=True,
         )
         worker.signals.finished.connect(
             self._on_test_ocr_finished, Qt.ConnectionType.QueuedConnection
@@ -863,16 +843,6 @@ class ScanCleanOcrDialog(QDialog):
             f"【検出チャンク数: {len(chunks)}件】\n" + " / ".join(lines_out)
         )
 
-    def _confirm_model_download(self) -> bool:
-        """OCRモデルが不足している場合、ダウンロード前に確認する。
-
-        確認の本体は ui.ocr_model_confirm.confirm_model_download
-        （範囲OCRと共通の経路）。戻り値: 処理を続けてよいか。
-        """
-        from ui.ocr_model_confirm import confirm_model_download
-
-        return confirm_model_download(self)
-
     def _on_apply_clicked(self):
         if not self.doc:
             return
@@ -886,15 +856,6 @@ class ScanCleanOcrDialog(QDialog):
         need_visual_clean = action_mode in ("both", "clean_only")
         params = self._get_clean_params()
         fix_num = self.chk_fix_num.isChecked()
-
-        # OCR を使う場合、モデルが不足していると初回に国会図書館の
-        # サーバーからダウンロードが発生する（監査 B-2）。始める前に
-        # 通信先・サイズを伝えて確認する。断られたら処理を始めない。
-        # 確認が済んだことはワーカーへ download_confirmed=True で渡す
-        # （_ensure_engine の安全網が承認なしの取得を止める）。
-        download_confirmed = True
-        if self._pending_need_ocr and not self._confirm_model_download():
-            return
 
         if scope == "all":
             target_indices = list(range(len(self.doc)))
@@ -914,7 +875,7 @@ class ScanCleanOcrDialog(QDialog):
 
         progress_max = max(2, len(target_indices) + 1)
         dlg = QProgressDialog(
-            "スキャン色抜き・文字認識を実行中...",
+            "スキャン色抜き・Windows標準OCRを実行中...",
             "中止",
             0,
             progress_max,
@@ -939,7 +900,6 @@ class ScanCleanOcrDialog(QDialog):
             fix_num=fix_num,
             render_dpi=self._render_dpi,
             cancel_event=self._batch_cancel_event,
-            download_confirmed=download_confirmed,
         )
         worker.signals.progress.connect(
             self._on_batch_progress, Qt.ConnectionType.QueuedConnection
