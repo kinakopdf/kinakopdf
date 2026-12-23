@@ -259,6 +259,66 @@ class CrispPagePixmapItem(QGraphicsRectItem):
         painter.restore()
 
 
+class _SearchHitDedupeIndex:
+    """検索ヒットの重複除去のための空間グリッド。
+
+    rawdict 由来のヒットが search_for 由来のヒットと重なっていないか
+    調べるとき、既存の矩形を全部走査するとページ内ヒット数に対して
+    二乗のコストになる（監査 B-3 再監査：20000件の収集で約66秒）。
+    矩形をセルに振り分けておき、問い合わせ矩形と重なるセルにある
+    矩形だけを intersects で調べることで、ほぼ線形にする。
+
+    判定そのものは fitz.Rect.intersects に任せるため、重複の意味
+    （面積をもって重なる矩形を同じヒットとみなす）は変わらない。
+    面積をもって重なる矩形同士は必ず同じセルを共有するので、
+    グリッドで見落とすことはない。セル境界に接するだけの矩形は
+    intersects が False を返すため、余白（_EPS）は念のためのもの。
+    """
+
+    _CELL = 32.0
+    _EPS = 1e-3
+
+    def __init__(self):
+        self._cells = {}
+
+    def _cell_keys_for(self, x0, y0, x1, y1):
+        cx0 = int(math.floor((x0 - self._EPS) / self._CELL))
+        cx1 = int(math.floor((x1 + self._EPS) / self._CELL))
+        cy0 = int(math.floor((y0 - self._EPS) / self._CELL))
+        cy1 = int(math.floor((y1 + self._EPS) / self._CELL))
+        for cx in range(cx0, cx1 + 1):
+            for cy in range(cy0, cy1 + 1):
+                yield (cx, cy)
+
+    def _cell_keys(self, r):
+        return self._cell_keys_for(r.x0, r.y0, r.x1, r.y1)
+
+    def add(self, r):
+        for key in self._cell_keys(r):
+            self._cells.setdefault(key, []).append(r)
+
+    def intersects_any(self, r):
+        return self.intersects_any_coords(r.x0, r.y0, r.x1, r.y1)
+
+    def intersects_any_coords(self, x0, y0, x1, y1):
+        """intersects_any と同じ判定を素の数値で行う。
+
+        fitz.Rect.intersects の呼び出しは1回あたり約15µsかかるため、
+        ヒット数が多いとここだけで数秒になる。面積をもって重なる
+        こと（辺で接するだけでは False）と等価な数値比較にする。
+        問い合わせる矩形と入っている矩形が空でないことが前提。
+        """
+        seen = set()
+        for key in self._cell_keys_for(x0, y0, x1, y1):
+            for other in self._cells.get(key, ()):
+                if id(other) in seen:
+                    continue
+                seen.add(id(other))
+                if other.x0 < x1 and x0 < other.x1 and other.y0 < y1 and y0 < other.y1:
+                    return True
+        return False
+
+
 class PDFViewer(QGraphicsView):
 
     statusUpdated = pyqtSignal()
@@ -350,6 +410,11 @@ class PDFViewer(QGraphicsView):
         self.search_results = []
         self.current_search_idx = -1
         self.current_search_query = ""
+        # スクロール表示のハイライト描き直しを省くための鍵
+        # （見えているページ集合＋現在の検索位置＋検索結果の世代）。
+        # 検索結果が作り直されたら _search_results_gen を進めること。
+        self._search_results_gen = 0
+        self._search_hl_cache_key = None
         self._last_hover_scene_pos = None
 
         self._dragging_text_ann_idx = None
@@ -663,6 +728,8 @@ class PDFViewer(QGraphicsView):
 
     def clear_search_results(self):
         self.search_results.clear()
+        self._search_results_gen += 1
+        self._search_hl_cache_key = None
         self.current_search_idx = -1
         self.current_search_query = ""
         if self.search_highlight_group is not None:
@@ -685,6 +752,15 @@ class PDFViewer(QGraphicsView):
         for p_idx in range(len(self.current_pdf)):
             page = self.current_pdf[p_idx]
             effective_crop = get_effective_cropbox(page)
+            # cropbox の数値。ヒットごとの中心判定・切り取り・並べ替え鍵は
+            # 素の数値で行う（fitz.Rect/Point の生成や contains・& の
+            # 呼び出しは1件あたり数µsでも 20000件で秒単位になるため）。
+            _cx0, _cy0, _cx1, _cy1 = (
+                effective_crop.x0,
+                effective_crop.y0,
+                effective_crop.x1,
+                effective_crop.y1,
+            )
             ann_list = self.page_annotations.get(p_idx, [])
 
             erased_rects = collect_text_only_redact_raw_rects(ann_list)
@@ -703,20 +779,34 @@ class PDFViewer(QGraphicsView):
             # 座標で返る。raw 座標へは cropbox の原点を足すだけでよい
             # （view_rect_to_raw_rect を使うと回転ページで二重に回転してしまう）。
             for vr in hit_rects:
-                raw_r = fitz.Rect(
-                    vr.x0 + effective_crop.x0,
-                    vr.y0 + effective_crop.y0,
-                    vr.x1 + effective_crop.x0,
-                    vr.y1 + effective_crop.y0,
-                )
-                center = fitz.Point((raw_r.x0 + raw_r.x1) / 2.0, (raw_r.y0 + raw_r.y1) / 2.0)
-                if not effective_crop.contains(center):
+                rx0 = vr.x0 + _cx0
+                ry0 = vr.y0 + _cy0
+                rx1 = vr.x1 + _cx0
+                ry1 = vr.y1 + _cy0
+                mcx = (rx0 + rx1) / 2.0
+                mcy = (ry0 + ry1) / 2.0
+                # 中心判定は半開区間にする。旧コードの
+                # effective_crop.contains(center) は x1・y1 辺を含まない
+                # ため、両閉区間（<=）にすると中心が x1・y1 辺上にちょうど
+                # 載るヒットが新たに含まれるようになってしまう。
+                if not (_cx0 <= mcx < _cx1 and _cy0 <= mcy < _cy1):
                     continue
-                if is_rect_substantially_erased(raw_r, erased_rects):
+                if erased_rects and is_rect_substantially_erased(
+                    fitz.Rect(rx0, ry0, rx1, ry1), erased_rects
+                ):
                     continue
-                clipped_r = raw_r & effective_crop
-                if not clipped_r.is_empty:
-                    page_matches_raw.append(clipped_r)
+                clx0 = rx0 if rx0 > _cx0 else _cx0
+                cly0 = ry0 if ry0 > _cy0 else _cy0
+                clx1 = rx1 if rx1 < _cx1 else _cx1
+                cly1 = ry1 if ry1 < _cy1 else _cy1
+                if clx1 > clx0 and cly1 > cly0:
+                    page_matches_raw.append(fitz.Rect(clx0, cly0, clx1, cly1))
+
+            # 重複除去の空間グリッド。search_for 由来のヒットを先に入れておく。
+            # rawdict 由来のヒットはここで重なりを調べ、通ったものだけ追加する。
+            dedupe = _SearchHitDedupeIndex()
+            for r in page_matches_raw:
+                dedupe.add(r)
 
             try:
                 raw_dict = page.get_text("rawdict")
@@ -732,7 +822,10 @@ class PDFViewer(QGraphicsView):
                         for ch in span.get("chars", []):
                             c_str = ch.get("c", "")
                             if c_str:
-                                line_chars.append((c_str, fitz.Rect(ch.get("bbox", (0, 0, 0, 0)))))
+                                # bbox は数値のタプルのまま持つ（fitz.Rect を
+                                # 文字ごとに作ると 10万字で秒単位になるため）。
+                                # Rect が要るのは検索語に当たった文字だけ。
+                                line_chars.append((c_str, ch.get("bbox", (0, 0, 0, 0))))
                     if not line_chars:
                         continue
 
@@ -756,25 +849,62 @@ class PDFViewer(QGraphicsView):
                             break
                         c_start = char_map[found]
                         c_end = char_map[min(len(char_map) - 1, found + q_len - 1)]
-                        vr = fitz.Rect(line_chars[c_start][1])
+                        # 文字矩形の和集合。fitz.Rect の |= は1回ごとに
+                        # 新しい Rect を作るため、数値で最小・最大を取る。
+                        # 空・退化した bbox（欠落時の (0, 0, 0, 0) など）は
+                        # fitz の |= と同じく無視する。全部が空ならこの
+                        # ヒットは作らない（fitz なら空矩形になり切り取りで
+                        # 落ちるのと等価）。
+                        b0 = line_chars[c_start][1]
+                        vx0, vy0, vx1, vy1 = b0[0], b0[1], b0[2], b0[3]
+                        has_valid = vx1 > vx0 and vy1 > vy0
                         for k in range(c_start + 1, c_end + 1):
-                            vr |= line_chars[k][1]
+                            b = line_chars[k][1]
+                            if b[2] <= b[0] or b[3] <= b[1]:
+                                continue
+                            if not has_valid:
+                                vx0, vy0, vx1, vy1 = b[0], b[1], b[2], b[3]
+                                has_valid = True
+                                continue
+                            if b[0] < vx0:
+                                vx0 = b[0]
+                            if b[1] < vy0:
+                                vy0 = b[1]
+                            if b[2] > vx1:
+                                vx1 = b[2]
+                            if b[3] > vy1:
+                                vy1 = b[3]
+                        if not has_valid:
+                            start_pos = found + max(1, q_len)
+                            continue
 
                         # 文字矩形も未回転・cropbox基準の座標なので、
                         # search_for と同じく原点を足して raw 座標にする
-                        raw_r = fitz.Rect(
-                            vr.x0 + effective_crop.x0,
-                            vr.y0 + effective_crop.y0,
-                            vr.x1 + effective_crop.x0,
-                            vr.y1 + effective_crop.y0,
-                        )
-                        center = fitz.Point((raw_r.x0 + raw_r.x1) / 2.0, (raw_r.y0 + raw_r.y1) / 2.0)
-                        if effective_crop.contains(center) and not is_rect_substantially_erased(raw_r, erased_rects):
-                            clipped_r = raw_r & effective_crop
-                            if not clipped_r.is_empty and not any(
-                                existing.intersects(clipped_r) for existing in page_matches_raw
+                        rx0 = vx0 + _cx0
+                        ry0 = vy0 + _cy0
+                        rx1 = vx1 + _cx0
+                        ry1 = vy1 + _cy0
+                        mcx = (rx0 + rx1) / 2.0
+                        mcy = (ry0 + ry1) / 2.0
+                        # 中心判定は半開区間（上記の search_for 経路と同じ理由）。
+                        keep = _cx0 <= mcx < _cx1 and _cy0 <= mcy < _cy1
+                        if keep and erased_rects and is_rect_substantially_erased(
+                            fitz.Rect(rx0, ry0, rx1, ry1), erased_rects
+                        ):
+                            keep = False
+                        if keep:
+                            clx0 = rx0 if rx0 > _cx0 else _cx0
+                            cly0 = ry0 if ry0 > _cy0 else _cy0
+                            clx1 = rx1 if rx1 < _cx1 else _cx1
+                            cly1 = ry1 if ry1 < _cy1 else _cy1
+                            if (
+                                clx1 > clx0
+                                and cly1 > cly0
+                                and not dedupe.intersects_any_coords(clx0, cly0, clx1, cly1)
                             ):
+                                clipped_r = fitz.Rect(clx0, cly0, clx1, cly1)
                                 page_matches_raw.append(clipped_r)
+                                dedupe.add(clipped_r)
                         start_pos = found + max(1, q_len)
 
             for ann_idx, ann in enumerate(ann_list):
@@ -793,9 +923,35 @@ class PDFViewer(QGraphicsView):
                     if not clipped_bbox.is_empty:
                         page_matches_raw.append(clipped_bbox)
 
+            # 並べ替えの鍵は表示座標の y0・x0。回転と cropbox はページごとに
+            # 決まっているので、ヒットごとに raw_rect_to_view_rect を呼ぶ
+            # （中で get_effective_cropbox・page.rect・page.rotation を
+            # 呼ぶため1件あたり約0.2ミリ秒）と 20000件で数秒かかる。
+            # raw_rect_to_view_rect_from_geom と同じ式を素の数値で計算する。
+            # 角2点のうち小さい方を取る（回転は90度単位のため軸平行）。
+            _rot = page.rotation % 360
+            _pr = page.rect
+            _cw = effective_crop.width
+            _ch = effective_crop.height
+
             def _view_sort_key(r_raw):
-                vr_sort = raw_rect_to_view_rect(page, r_raw)
-                return (round(vr_sort.y0 / 4.0), round(vr_sort.x0, 1))
+                ux0 = r_raw.x0 - _cx0
+                uy0 = r_raw.y0 - _cy0
+                ux1 = r_raw.x1 - _cx0
+                uy1 = r_raw.y1 - _cy0
+                if _rot == 90:
+                    vy0 = _pr.y0 + ux0
+                    vx0 = _pr.x0 + (_ch - uy1)
+                elif _rot == 180:
+                    vy0 = _pr.y0 + (_ch - uy1)
+                    vx0 = _pr.x0 + (_cw - ux1)
+                elif _rot == 270:
+                    vy0 = _pr.y0 + (_cw - ux1)
+                    vx0 = _pr.x0 + uy0
+                else:
+                    vy0 = _pr.y0 + uy0
+                    vx0 = _pr.x0 + ux0
+                return (round(vy0 / 4.0), round(vx0, 1))
 
             page_matches_raw.sort(key=_view_sort_key)
             for r in page_matches_raw:
@@ -811,6 +967,7 @@ class PDFViewer(QGraphicsView):
             return
         results = self._collect_search_matches(self.current_search_query)
         self.search_results = results
+        self._search_results_gen += 1
         if not results:
             self.current_search_idx = -1
             self._update_search_highlight_items()
@@ -832,6 +989,7 @@ class PDFViewer(QGraphicsView):
         self.current_search_query = clean_q
         results = self._collect_search_matches(clean_q)
         self.search_results = results
+        self._search_results_gen += 1
 
         if not results:
             self.current_search_idx = -1
@@ -878,6 +1036,20 @@ class PDFViewer(QGraphicsView):
         target = self.search_results[result_idx]
         target_page = target["page_idx"]
 
+        if self.scroll_mode:
+            # スクロール表示では、そのページまでスクロールして
+            # ヒット箇所をスクロール座標で中心に寄せる
+            if target_page != self.current_page_idx:
+                self.load_pdf(self.current_pdf, target_page, fit_view=False)
+            self._update_search_highlight_items()
+            s_rect = self._scroll_scene_rect_for_raw_rect(
+                target_page, target["raw_rect"]
+            )
+            if s_rect is not None:
+                self.centerOn(s_rect.center())
+            self.searchStatusChanged.emit(result_idx + 1, len(self.search_results))
+            return
+
         if target_page != self.current_page_idx:
             self.load_pdf(self.current_pdf, target_page, fit_view=False)
         else:
@@ -891,42 +1063,99 @@ class PDFViewer(QGraphicsView):
 
         self.searchStatusChanged.emit(result_idx + 1, len(self.search_results))
 
+    def _scroll_search_visible_pages(self):
+        """スクロール表示で検索ハイライトを描くページの集合を返す。
+
+        画面に見えているページ（＋上下1画面分の余白。ページ画像の描画と
+        同じ範囲）と、現在の検索対象があるページ。画面外のページの
+        ハイライトは描かない。数千件のヒットを全件描くと、検索結果の
+        移動のたびに固まるため（監査 B-3）。
+        """
+        pages = set()
+        if self._scroll_page_rects:
+            visible = self.mapToScene(self.viewport().rect()).boundingRect()
+            margin = max(200.0, self.viewport().height())
+            expanded = visible.adjusted(0, -margin, 0, margin)
+            for i, rect in self._scroll_page_rects.items():
+                if rect.intersects(expanded):
+                    pages.add(i)
+        if 0 <= self.current_search_idx < len(self.search_results):
+            pages.add(self.search_results[self.current_search_idx]["page_idx"])
+        return pages
+
     def _update_search_highlight_items(self):
+        # スクロール表示では、見えているページが変わっていなければ
+        # 描き直しを省く（スクロール中の連続した呼び出し対策）。
+        # 鍵に _scroll_signature（ページ構成の署名）を入れるのは、
+        # ページの追加・削除・回転・トリミングで _scroll_page_rects が
+        # 変わったときに、見えているページの集合が同じでも描き直すため。
+        # ズームや窓の大きさの変更では _render_scroll_view が
+        # search_highlight_group を None にするので、そちらで無効化される。
+        visible_pages = None
+        cache_key = None
+        if self.scroll_mode and self.current_pdf and self.search_results:
+            visible_pages = self._scroll_search_visible_pages()
+            cache_key = (
+                frozenset(visible_pages),
+                self.current_search_idx,
+                self._search_results_gen,
+                self._scroll_signature,
+            )
+            if (
+                cache_key == self._search_hl_cache_key
+                and self.search_highlight_group is not None
+            ):
+                return
+
         if self.search_highlight_group is not None:
             if self.search_highlight_group.scene() is self.scene:
                 self.scene.removeItem(self.search_highlight_group)
             self.search_highlight_group = None
 
         if not self.current_pdf or not self.search_results:
+            self._search_hl_cache_key = None
             return
 
         group = QGraphicsItemGroup()
         group.setZValue(960)
         has_item = False
 
+        if self.scroll_mode:
+            # スクロール表示では見えているページ分だけスクロール座標で描く。
+            # 全件描くと数千件のヒットで移動のたびに固まる（監査 B-3）。
+            # ページ形状の取得はページ単位で使い回す（1件ずつ取ると
+            # 400件で約0.5秒かかる）。
+            geom_cache = {}
+            for i, entry in enumerate(self.search_results):
+                if entry["page_idx"] not in visible_pages:
+                    continue
+                s_rect = self._scroll_scene_rect_for_raw_rect(
+                    entry["page_idx"], entry["raw_rect"], geom_cache
+                )
+                if s_rect is None:
+                    continue
+                s_rect = s_rect.adjusted(-3, -2, 3, 2)
+                rect_item = QGraphicsRectItem(s_rect)
+                if i == self.current_search_idx:
+                    rect_item.setPen(QPen(QColor(220, 20, 90, 250), 2.8, Qt.PenStyle.SolidLine))
+                    rect_item.setBrush(QBrush(QColor(255, 80, 140, 85)))
+                else:
+                    rect_item.setPen(QPen(QColor(0, 150, 190, 220), 1.8, Qt.PenStyle.SolidLine))
+                    rect_item.setBrush(QBrush(QColor(0, 210, 255, 55)))
+                group.addToGroup(rect_item)
+                has_item = True
+            if has_item:
+                self.scene.addItem(group)
+                self.search_highlight_group = group
+                self._search_hl_cache_key = cache_key
+            else:
+                self._search_hl_cache_key = None
+            return
+
         for i, entry in enumerate(self.search_results):
             if entry["page_idx"] != self.current_page_idx:
                 continue
             r = fitz.Rect(entry["raw_rect"])
-            if self._view_rect_intersects_fold(r):
-                continue
-            x0, y0 = self.pdf_to_scene(fitz.Point(r.x0, r.y0))
-            x1, y1 = self.pdf_to_scene(fitz.Point(r.x1, r.y1))
-            s_rect = QRectF(QPointF(x0, y0), QPointF(x1, y1)).normalized().adjusted(-3, -2, 3, 2)
-
-            rect_item = QGraphicsRectItem(s_rect)
-            if i == self.current_search_idx:
-                rect_item.setPen(QPen(QColor(220, 20, 90, 250), 2.8, Qt.PenStyle.SolidLine))
-                rect_item.setBrush(QBrush(QColor(255, 80, 140, 85)))
-            else:
-                rect_item.setPen(QPen(QColor(0, 150, 190, 220), 1.8, Qt.PenStyle.SolidLine))
-                rect_item.setBrush(QBrush(QColor(0, 210, 255, 55)))
-            group.addToGroup(rect_item)
-            has_item = True
-
-        if has_item:
-            self.scene.addItem(group)
-            self.search_highlight_group = group
 
     # ==========================================
     # テキスト選択 → コピーボタン（表示だけの一時選択。PDFは変えない）
@@ -1658,6 +1887,8 @@ class PDFViewer(QGraphicsView):
         self.resetTransform()
         self._render_visible_scroll_pages()
         self._scroll_to_page(self.current_page_idx)
+        # シーンを作り直したので、検索ハイライトもスクロール座標で描き直す
+        self._update_search_highlight_items()
         self.statusUpdated.emit()
 
     def _render_visible_scroll_pages(self):
@@ -1744,6 +1975,11 @@ class PDFViewer(QGraphicsView):
             return
         self._render_visible_scroll_pages()
         self._update_scroll_current_page()
+        # 画面外のページのハイライトは描かないため、スクロールに合わせて
+        # ハイライトも描き直す（見えているページ集合が変わらなければ
+        # _update_search_highlight_items 側で描き直しを省く）。
+        if self.search_results:
+            self._update_search_highlight_items()
 
     def _scroll_page_at_scene_pos(self, pos: QPointF):
         """シーン座標がどのページの上か（隙間の場合は一番近いページ）を返す。"""
@@ -1759,6 +1995,71 @@ class PDFViewer(QGraphicsView):
             if pos.y() < rect.bottom():
                 return i
         return last
+
+    def _scroll_page_geometry(self, page_idx: int):
+        """スクロール表示の座標変換に使う、そのページの形状を返す。"""
+        with FITZ_LOCK:
+            page = self.current_pdf[page_idx]
+            return (
+                fitz.Rect(page.rect),
+                get_effective_cropbox(page),
+                page.rotation % 360,
+            )
+
+    def _scroll_scene_rect_for_raw_rect(
+        self, page_idx: int, raw_rect, geom_cache=None
+    ) -> Optional[QRectF]:
+        """PDFの raw 矩形をスクロール表示のシーン座標へ変換する。
+
+        geom_cache を渡すと、ページごとの形状（mediabox 等の取得は
+        1件あたり約1msかかる）をページ単位で使い回す。検索ハイライトの
+        描き直しでは同じページのヒットが何百件も並ぶため、件数分の
+        形状取得を避ける（監査 B-3 の描き直し高速化）。
+        """
+        rect = self._scroll_page_rects.get(page_idx)
+        if rect is None or not self.current_pdf:
+            return None
+        if geom_cache is not None:
+            geom = geom_cache.get(page_idx)
+            if geom is None:
+                geom = self._scroll_page_geometry(page_idx)
+                geom_cache[page_idx] = geom
+            fitz_rect, crop_rect, rot = geom
+        else:
+            fitz_rect, crop_rect, rot = self._scroll_page_geometry(page_idx)
+        if fitz_rect.width <= 0 or fitz_rect.height <= 0:
+            return None
+        vr = raw_rect_to_view_rect_from_geom(
+            crop_rect, fitz_rect, rot, fitz.Rect(raw_rect)
+        )
+        scale = rect.width() / fitz_rect.width
+        return QRectF(
+            rect.x() + (vr.x0 - fitz_rect.x0) * scale,
+            rect.y() + (vr.y0 - fitz_rect.y0) * scale,
+            vr.width * scale,
+            vr.height * scale,
+        )
+
+    def _scroll_scene_point_to_raw(
+        self, page_idx: int, scene_pos
+    ) -> Optional[fitz.Point]:
+        """スクロール表示のシーン座標を、そのページの raw 座標へ変換する。
+
+        ページの幅・高さが 0 の変則的なページでは変換できないため
+        None を返す（ゼロ除算ガード。監査 U5 低）。"""
+        rect = self._scroll_page_rects[page_idx]
+        fitz_rect, crop_rect, rot = self._scroll_page_geometry(page_idx)
+        if fitz_rect.width <= 0 or fitz_rect.height <= 0:
+            return None
+        scale = rect.width() / fitz_rect.width
+        if scale == 0:
+            return None
+        vx = fitz_rect.x0 + (scene_pos.x() - rect.x()) / scale
+        vy = fitz_rect.y0 + (scene_pos.y() - rect.y()) / scale
+        return view_point_to_raw_pdf_from_geom(
+            crop_rect, fitz_rect, rot, fitz.Point(vx, vy)
+        )
+
 
     def _update_scroll_current_page(self):
         """画面の中央にあるページを現在のページにする。"""
