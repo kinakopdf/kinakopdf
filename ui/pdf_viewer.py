@@ -377,7 +377,8 @@ class PDFViewer(QGraphicsView):
         self._last_wheel_page_turn_time = 0.0
 
         # ページスクロール表示（通常画面で全ページを縦に並べてスクロールする表示）。
-        # 閲覧専用。注釈の表示・編集はしない（ダブルクリックで1ページ表示に戻る）。
+        # 基本は閲覧用だが、注釈の表示とマーカーの引き込みだけは行える
+        # （その他の編集はダブルクリックで1ページ表示に戻って行う）。
         self.scroll_mode = False
         self._scroll_zoom = 1.0
         self._scroll_page_rects: Dict[int, QRectF] = {}
@@ -385,6 +386,7 @@ class PDFViewer(QGraphicsView):
         self._scroll_rendered: set = set()
         self._scroll_pixmap_cache: Dict[Tuple[int, int], QPixmap] = {}
         self._scroll_signature = None
+        self._scroll_hl_start: Optional[QPointF] = None
         self._scroll_updating_page = False
         self._scroll_press_pos = None
         self.verticalScrollBar().valueChanged.connect(self._on_scroll_bar_changed)
@@ -499,6 +501,7 @@ class PDFViewer(QGraphicsView):
             self.drag_rect_item = None
         self.drag_start_pos = None
         self.drawing = False
+        self._scroll_hl_start = None
 
         if self._calc_drag_rect_item is not None:
             if self._calc_drag_rect_item.scene() is self.scene:
@@ -1772,8 +1775,9 @@ class PDFViewer(QGraphicsView):
 
     # ==========================================
     # ページスクロール表示（ベータ版）
-    # 通常画面で全ページを縦に並べ、スクロールして読む表示。閲覧専用で、
-    # 注釈の表示・編集はしない。ダブルクリックで1ページ表示に戻って編集する。
+    # 通常画面で全ページを縦に並べ、スクロールして読む表示。注釈は
+    # ページ画像へ描き込んで表示し、マーカーだけはこの表示のまま
+    # 引ける。その他の編集はダブルクリックで1ページ表示に戻って行う。
     # ==========================================
     SCROLL_PAGE_GAP = 16.0
     SCROLL_MIN_ZOOM = 0.5
@@ -1796,7 +1800,8 @@ class PDFViewer(QGraphicsView):
             self._render_scroll_view()
             self._show_status_message(
                 "スクロール表示：ホイールでページをスクロールします。"
-                "ダブルクリックで1ページ表示に戻って編集できます。"
+                "マーカーはこのまま引けます。その他の編集はダブルクリックで"
+                "1ページ表示に戻って行えます。"
             )
         else:
             self.load_pdf(self.current_pdf, self.current_page_idx, fit_view=True)
@@ -1840,6 +1845,7 @@ class PDFViewer(QGraphicsView):
             return
         self._scroll_signature = self._scroll_structure_signature()
         self.drawing = False
+        self._scroll_hl_start = None
         self._reset_text_drag_state()
         self.current_path = None
         self.current_path_item = None
@@ -1927,14 +1933,20 @@ class PDFViewer(QGraphicsView):
         self._scroll_rendered.add(page_idx)
 
     def _render_scroll_page_pixmap(self, page_idx: int, target_w: int):
-        """1ページ分の画像を作る。墨消し（テキストのみ）済みのページは消した状態で描く。"""
+        """1ページ分の画像を作る。墨消し（テキストのみ）済みのページは
+        消した状態で描き、自分で付けた注釈（マーカー・ペン等）も
+        ページ画像へ描き込んで表示する。"""
         with FITZ_LOCK:
             disp_w, _disp_h = self._scroll_display_size(page_idx)
             scale = target_w / disp_w
             source_page = self.current_pdf[page_idx]
+            orig_rect = fitz.Rect(source_page.rect)
+            orig_crop = get_effective_cropbox(source_page)
+            orig_rot = source_page.rotation % 360
+            ann_list = self.page_annotations.get(page_idx, [])
             temp_doc = None
             redact_rects, keep_image_rects = split_text_only_redact_raw_rects(
-                self.page_annotations.get(page_idx, [])
+                ann_list
             )
             if redact_rects or keep_image_rects:
                 temp_doc = fitz.open()
@@ -1968,6 +1980,20 @@ class PDFViewer(QGraphicsView):
             finally:
                 if temp_doc is not None:
                     temp_doc.close()
+            if ann_list:
+                # ページ管理サムネイルと同じ描き方で注釈を画像へ重ねる。
+                # text_redact は temp ページ側で処理済みなら白塗りを重ねない。
+                from ui.page_manager import PageManager
+
+                PageManager.draw_annotations_on_image(
+                    qimg,
+                    orig_rect,
+                    orig_crop,
+                    orig_rot,
+                    ann_list,
+                    self.preview_font_family,
+                    skip_text_redact_fill=bool(redact_rects or keep_image_rects),
+                )
         return QPixmap.fromImage(qimg)
 
     def _on_scroll_bar_changed(self):
@@ -2060,6 +2086,80 @@ class PDFViewer(QGraphicsView):
             crop_rect, fitz_rect, rot, fitz.Point(vx, vy)
         )
 
+    def _add_highlights_in_scroll_rect(self, scene_rect) -> int:
+        """スクロール表示でドラッグした範囲にマーカー注釈を追加する。
+
+        範囲が複数ページにまたがる場合は、ページごとに交差部分を
+        そのページのマーカーとして追加し、全体を1回の Undo 単位にする。
+        """
+        if not self.current_pdf:
+            return 0
+        entries = []
+        affected = []
+        for page_idx in sorted(self._scroll_page_rects):
+            page_rect = self._scroll_page_rects[page_idx]
+            inter = scene_rect.intersected(page_rect)
+            if inter.isEmpty() or inter.width() <= 1 or inter.height() <= 1:
+                continue
+            p0 = self._scroll_scene_point_to_raw(page_idx, inter.topLeft())
+            p1 = self._scroll_scene_point_to_raw(page_idx, inter.bottomRight())
+            if p0 is None or p1 is None:
+                continue
+            raw_rect = fitz.Rect(p0.x, p0.y, p1.x, p1.y)
+            raw_rect.normalize()
+            if raw_rect.is_empty or raw_rect.width <= 0.5 or raw_rect.height <= 0.5:
+                continue
+            annot = {
+                "type": "highlight",
+                "rect": (raw_rect.x0, raw_rect.y0, raw_rect.x1, raw_rect.y1),
+                "color": self.current_color,
+                "opacity": HIGHLIGHT_OPACITY,
+            }
+            entries.append((page_idx, annot))
+            affected.append(page_idx)
+        if not entries:
+            return 0
+        for page_idx, annot in entries:
+            self.page_annotations.setdefault(page_idx, []).append(
+                copy.deepcopy(annot)
+            )
+        self.history.push(AddAnnotationsMultiPageCommand(entries))
+        self.render_page(fit_view=False, rebuild_base=False)
+        self.notify_pages_updated(affected)
+        return len(entries)
+
+    def _erase_scroll_highlight_at(self, scene_pos) -> bool:
+        """スクロール表示で、クリック位置にあるマーカーを1件消す。"""
+        page_idx = self._scroll_page_at_scene_pos(scene_pos)
+        if page_idx is None:
+            return False
+        page_rect = self._scroll_page_rects.get(page_idx)
+        if page_rect is None or not page_rect.contains(scene_pos):
+            return False
+        raw_pt = self._scroll_scene_point_to_raw(page_idx, scene_pos)
+        if raw_pt is None:
+            return False
+        ann_list = self.page_annotations.get(page_idx, [])
+        hl_idx, _ = find_highlight_annotation_at_point(
+            ann_list, raw_pt, padding=1.5
+        )
+        if hl_idx is None:
+            return False
+        before_annotations = copy.deepcopy(ann_list)
+        removed = ann_list.pop(hl_idx)
+        adjust_updated_after_on_remove(ann_list, hl_idx)
+        self.history.push(
+            RemoveAnnotationCommand(
+                page_idx, hl_idx, removed, before_annotations=before_annotations
+            )
+        )
+        self.render_page(fit_view=False, rebuild_base=False)
+        self.notify_pages_updated([page_idx])
+        self._show_status_message(
+            "🖍✕ マーカーを1件消去しました"
+            "（下の文字や罫線はそのまま保持されています）"
+        )
+        return True
 
     def _update_scroll_current_page(self):
         """画面の中央にあるページを現在のページにする。"""
@@ -2794,6 +2894,9 @@ class PDFViewer(QGraphicsView):
         self.text_guide_group = group
 
     def _update_hover_and_text_guide(self, scene_pos, ctrl_pressed=None):
+        if self.scroll_mode:
+            # スクロール表示では座標系が違うため、ホバーのガイドは描かない
+            return
         self._clear_interactive_guides()
 
         modifiers = QApplication.keyboardModifiers()
@@ -4042,11 +4145,48 @@ class PDFViewer(QGraphicsView):
             return
 
         if self.scroll_mode:
-            # スクロール表示では編集操作はしない。左ドラッグで画面を動かし、
-            # クリックでページを選び、ダブルクリックで1ページ表示に戻る。
+            # スクロール表示では、左ドラッグで画面を動かし、クリックで
+            # ページを選び、ダブルクリックで1ページ表示に戻る。
+            # マーカーモードのときだけは、この表示のままマーカーを引ける
+            # （Shift+左クリック／右クリックで、その位置のマーカーを消去）。
+            # ただし Space+左ドラッグはパン操作（1ページ表示の Space+左と
+            # 同じ約束）にして、マーカーモードでも左ドラッグで画面を
+            # 動かせるようにする（監査 U5 低）。
+            if self.mode == "highlight" and not (
+                event.button() == Qt.MouseButton.LeftButton and self._space_pressed
+            ):
+                scene_pos = self.mapToScene(event.position().toPoint())
+                if event.button() == Qt.MouseButton.LeftButton:
+                    if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                        if self._erase_scroll_highlight_at(scene_pos):
+                            event.accept()
+                            return
+                    self._scroll_hl_start = scene_pos
+                    self.drag_rect_item = QGraphicsRectItem(
+                        QRectF(scene_pos, scene_pos)
+                    )
+                    alpha = int(round(HIGHLIGHT_OPACITY * 255))
+                    self.drag_rect_item.setPen(
+                        QPen(
+                            rgb_tuple_to_qcolor(self.current_color, 200),
+                            1.5,
+                            Qt.PenStyle.DashLine,
+                        )
+                    )
+                    self.drag_rect_item.setBrush(
+                        QBrush(rgb_tuple_to_qcolor(self.current_color, alpha))
+                    )
+                    self.drag_rect_item.setZValue(950)
+                    self.scene.addItem(self.drag_rect_item)
+                    event.accept()
+                    return
+                if event.button() == Qt.MouseButton.RightButton:
+                    if self._erase_scroll_highlight_at(scene_pos):
+                        event.accept()
+                        return
             if event.button() == Qt.MouseButton.LeftButton:
                 self._scroll_press_pos = event.position()
-                if self.mode != "view":
+                if self.mode not in ("view", "highlight"):
                     self._show_status_message(
                         "スクロール表示では編集できません。"
                         "ダブルクリックで1ページ表示に切り替えてください。"
@@ -4356,6 +4496,19 @@ class PDFViewer(QGraphicsView):
             event.accept()
             return
 
+        if (
+            self.scroll_mode
+            and self.mode == "highlight"
+            and self._scroll_hl_start is not None
+            and self.drag_rect_item is not None
+        ):
+            scene_pos = self.mapToScene(event.position().toPoint())
+            self.drag_rect_item.setRect(
+                QRectF(self._scroll_hl_start, scene_pos).normalized()
+            )
+            event.accept()
+            return
+
         raw_pos = self.mapToScene(event.position().toPoint())
         self._last_hover_scene_pos = raw_pos
 
@@ -4590,6 +4743,25 @@ class PDFViewer(QGraphicsView):
         return len(applicable)
 
     def mouseReleaseEvent(self, event):
+        if (
+            self.scroll_mode
+            and self.mode == "highlight"
+            and self._scroll_hl_start is not None
+            and event.button() == Qt.MouseButton.LeftButton
+        ):
+            start = self._scroll_hl_start
+            self._scroll_hl_start = None
+            if self.drag_rect_item is not None:
+                if self.drag_rect_item.scene() is self.scene:
+                    self.scene.removeItem(self.drag_rect_item)
+                self.drag_rect_item = None
+            end_pos = self.mapToScene(event.position().toPoint())
+            drag_rect = QRectF(start, end_pos).normalized()
+            if drag_rect.width() > 3 and drag_rect.height() > 3:
+                self._add_highlights_in_scroll_rect(drag_rect)
+            event.accept()
+            return
+
         if (
             self.scroll_mode
             and event.button() == Qt.MouseButton.LeftButton
