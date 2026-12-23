@@ -1,0 +1,22 @@
+# 一時デバッグ用（Windows で全テストが途中で死ぬ問題の切り分け）。用が済んだら消す。
+name: debug-win
+
+on:
+  workflow_dispatch:
+
+jobs:
+  debug-win:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -r requirements.txt pytest
+      - name: Run all tests verbose with faulthandler
+        shell: bash
+        run: |
+          python -X faulthandler -m pytest tests/test_text_select.py $(ls tests/test_*.py | grep -v test_text_select) -v
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTHONFAULTHANDLER: "1"
