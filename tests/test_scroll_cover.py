@@ -24,6 +24,17 @@ def _make_doc(page_sizes):
     return doc
 
 
+def _make_many_hits_doc(pages=20, per_page=200):
+    """1ページに per_page 件の「test」を含む文書を作る（監査 B-3 の再現用）。"""
+    doc = fitz.open()
+    for _ in range(pages):
+        page = doc.new_page(width=595, height=842)
+        page.insert_textbox(
+            fitz.Rect(40, 40, 555, 800), ("test " * per_page).strip(), fontsize=10
+        )
+    return doc
+
+
 class TestScrollDisplay(unittest.TestCase):
     """通常画面のページスクロール表示。"""
 
@@ -154,6 +165,201 @@ class TestScrollDisplay(unittest.TestCase):
         rect_after = self.viewer._scroll_page_rects[0]
         self.assertGreater(rect_after.width(), rect_after.height())
 
+
+    def test_scroll_search_highlights_use_scroll_coordinates(self):
+        # 検索ハイライトが、ヒットしたページのスクロール矩形の中に
+        # 描かれること（1ページ表示用の座標で描かれないこと）。
+        # 可視ページ分だけ描くため、描かれた分だけ確認する。
+        self.viewer.set_scroll_mode(True)
+        count = self.viewer.perform_text_search("page")
+        self.assertEqual(count, 4)
+        self._app.processEvents()
+        group = self.viewer.search_highlight_group
+        self.assertIsNotNone(group)
+        children = group.childItems()
+        visible_pages = self.viewer._scroll_search_visible_pages()
+        expected = sum(
+            1 for e in self.viewer.search_results if e["page_idx"] in visible_pages
+        )
+        self.assertEqual(len(children), expected)
+        self.assertGreater(len(children), 0)
+        drawn_pages = set()
+        for item in children:
+            center = item.sceneBoundingRect().center()
+            page_idx = self.viewer._scroll_page_at_scene_pos(center)
+            self.assertIsNotNone(page_idx)
+            drawn_pages.add(page_idx)
+            page_rect = self.viewer._scroll_page_rects[page_idx]
+            self.assertTrue(
+                page_rect.adjusted(-12, -12, 12, 12).contains(center),
+                f"page {page_idx} のハイライト中心 {center} が "
+                f"ページ矩形 {page_rect} の外にある",
+            )
+        self.assertEqual(drawn_pages, visible_pages)
+
+    def test_scroll_search_highlights_limited_to_visible_pages(self):
+        # 監査 B-3 の再現：20ページ×200件のヒットがあっても、
+        # スクロール表示では可視ページ（＋上下1画面分の余白）と
+        # 現在の検索対象のページ分だけハイライトを描くこと。
+        doc = _make_many_hits_doc(pages=20, per_page=200)
+        try:
+            self.viewer.load_pdf(doc, 0, fit_view=False)
+            self._app.processEvents()
+            self.viewer.set_scroll_mode(True)
+            self._app.processEvents()
+            count = self.viewer.perform_text_search("test")
+            self.assertEqual(count, 4000)
+            self._app.processEvents()
+            group = self.viewer.search_highlight_group
+            self.assertIsNotNone(group)
+            children = group.childItems()
+            visible_pages = self.viewer._scroll_search_visible_pages()
+            expected = sum(
+                1 for e in self.viewer.search_results if e["page_idx"] in visible_pages
+            )
+            self.assertEqual(len(children), expected)
+            # 全件（4000件）ではなく可視範囲分だけ
+            self.assertLess(len(children), 1000)
+            self.assertGreater(len(children), 0)
+            # 描き直し1回が速いこと（修正前は4000件で約0.5〜2秒）。
+            # しきい値は統合時の実測で 0.3 秒に戻した（形状キャッシュありの
+            # 描き直しは同環境で約 0.013〜0.022 秒、キャッシュなしでも
+            # 約 0.056〜0.097 秒で、0.3 秒に十分余裕がある）。
+            # 描画件数の絞り込み自体は上の assertLess(< 1000) で確かめる。
+            import time
+
+            self.viewer._search_hl_cache_key = None
+            t0 = time.perf_counter()
+            self.viewer._update_search_highlight_items()
+            elapsed = time.perf_counter() - t0
+            self.assertLess(elapsed, 0.3)
+        finally:
+            doc.close()
+
+    def test_scroll_search_highlights_follow_scroll(self):
+        # スクロールするとハイライトも追従し、画面外のページ分は消え、
+        # 新しく見えたページ分が描かれること。
+        doc = _make_many_hits_doc(pages=20, per_page=200)
+        try:
+            self.viewer.load_pdf(doc, 0, fit_view=False)
+            self._app.processEvents()
+            self.viewer.set_scroll_mode(True)
+            self._app.processEvents()
+            self.viewer.perform_text_search("test")
+            self._app.processEvents()
+            first_pages = {
+                e["page_idx"]
+                for e in self.viewer.search_results
+                if e["page_idx"] in self.viewer._scroll_search_visible_pages()
+            }
+            self.assertIn(0, first_pages)
+            self.viewer._scroll_to_page(19)
+            self._app.processEvents()
+            group = self.viewer.search_highlight_group
+            self.assertIsNotNone(group)
+            children = group.childItems()
+            visible_pages = self.viewer._scroll_search_visible_pages()
+            self.assertIn(19, visible_pages)
+            expected = sum(
+                1 for e in self.viewer.search_results if e["page_idx"] in visible_pages
+            )
+            self.assertEqual(len(children), expected)
+            self.assertLess(len(children), 1000)
+            self.assertGreater(len(children), 0)
+            # 描かれたハイライトのページを確認する。19ページ分は新しく
+            # 描かれ、途中のページ（例：5ページ）分は描かれない。
+            # 0ページは現在の検索対象（先頭のヒット）があるため残る。
+            drawn_pages = set()
+            for item in children:
+                center = item.sceneBoundingRect().center()
+                drawn_pages.add(self.viewer._scroll_page_at_scene_pos(center))
+            self.assertIn(19, drawn_pages)
+            self.assertNotIn(5, drawn_pages)
+            self.assertEqual(drawn_pages, visible_pages)
+        finally:
+            doc.close()
+
+    def test_scroll_search_collect_many_hits_is_fast(self):
+        # 監査 B-3 再監査の再現：20ページ×1000件（20000件）の検索で、
+        # ヒット収集が二乗コストだったため約66秒かかっていた。
+        # 重複除去の空間グリッド化で数秒以内になること。
+        # （時間の上限はゆるめに取り、CIでのばらつきに備える）
+        import time
+
+        doc = _make_many_hits_doc(pages=20, per_page=1000)
+        try:
+            self.viewer.load_pdf(doc, 0, fit_view=False)
+            self._app.processEvents()
+            t0 = time.perf_counter()
+            results = self.viewer._collect_search_matches("test")
+            elapsed = time.perf_counter() - t0
+            self.assertEqual(len(results), 20000)
+            self.assertLess(elapsed, 10.0)
+        finally:
+            doc.close()
+
+    def test_search_hit_dedupe_index_matches_brute_force(self):
+        # 重複除去の空間グリッドが、全走査の any(intersects) と同じ
+        # 判定を返すこと。重複の意味（面積をもって重なる矩形を
+        # 同じヒットとみなす）を変えていないことの確認。
+        import random
+
+        from ui.pdf_viewer import _SearchHitDedupeIndex
+
+        rng = random.Random(20261222)
+        rects = []
+        for _ in range(300):
+            x0 = rng.uniform(0, 550)
+            y0 = rng.uniform(0, 800)
+            rects.append(
+                fitz.Rect(x0, y0, x0 + rng.uniform(2, 60), y0 + rng.uniform(2, 30))
+            )
+        # セル境界（32の倍数）に接する矩形も混ぜる
+        rects.append(fitz.Rect(64.0, 64.0, 96.0, 80.0))
+        rects.append(fitz.Rect(96.0, 64.0, 128.0, 80.0))
+        rects.append(fitz.Rect(0.0, 0.0, 32.0, 32.0))
+        rects.append(fitz.Rect(32.0, 0.0, 64.0, 32.0))
+        index = _SearchHitDedupeIndex()
+        for r in rects:
+            index.add(r)
+        queries = []
+        for _ in range(300):
+            x0 = rng.uniform(0, 550)
+            y0 = rng.uniform(0, 800)
+            queries.append(
+                fitz.Rect(x0, y0, x0 + rng.uniform(2, 60), y0 + rng.uniform(2, 30))
+            )
+        queries.append(fitz.Rect(96.0, 64.0, 100.0, 70.0))
+        queries.append(fitz.Rect(64.0, 96.0, 96.0, 128.0))
+        for q in queries:
+            expected = any(r.intersects(q) for r in rects)
+            self.assertEqual(index.intersects_any(q), expected, f"intersects_any {q}")
+            self.assertEqual(
+                index.intersects_any_coords(q.x0, q.y0, q.x1, q.y1),
+                expected,
+                f"intersects_any_coords {q}",
+            )
+
+    def test_scroll_search_highlight_cache_invalidated_on_structure_change(self):
+        # ハイライト描画のキャッシュ鍵にページ構成の署名が入っていること。
+        # 署名が変われば、見えているページが同じでも描き直す。
+        self.viewer.set_scroll_mode(True)
+        self.viewer.perform_text_search("page")
+        self._app.processEvents()
+        first_group = self.viewer.search_highlight_group
+        self.assertIsNotNone(first_group)
+        self.viewer._scroll_signature = ("changed",)
+        self.viewer._update_search_highlight_items()
+        self.assertIsNotNone(self.viewer.search_highlight_group)
+        self.assertIsNot(self.viewer.search_highlight_group, first_group)
+
+    def test_scroll_go_to_search_result_keeps_scroll_mode(self):
+        self.viewer.set_scroll_mode(True)
+        self.viewer.perform_text_search("page")
+        self.viewer.go_to_search_result(3)
+        self._app.processEvents()
+        self.assertTrue(self.viewer.scroll_mode)
+        self.assertEqual(self.viewer.current_page_idx, 3)
 
 class TestCoverToggle(unittest.TestCase):
     """全画面見開きの表紙の有無。"""
