@@ -43,6 +43,8 @@ on:
       - "v*"
       - "!v*-ocr"
       - "!v*-ocr-*"
+      - "!v*-multi"
+      - "!v*-multi-*"
   workflow_dispatch:
 
 jobs:
