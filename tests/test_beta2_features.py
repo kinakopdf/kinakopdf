@@ -1,11 +1,11 @@
 # -*- coding: utf-8 -*-
-"""ベータ2（フォルダDnD）のテスト。
+"""ベータ2（フォルダDnD／サブPDF履歴）のテスト。
 
 - フォルダを画面へドラッグ＆ドロップすると、フォルダ一括読み込みが始まる
+- サブPDFの「履歴」メニューが通常の最近のファイル一覧と連動する
 
-なお main 版にあるサブPDF「履歴」メニューとパッケージ実行の検出の
-テストは、監査の直しではないベータ2の機能（履歴ボタン・ストア版対策）
-に依存するため、この版には入れていない。
+なお main 版にあるパッケージ実行の検出のテストは、ストア版対策の
+機能に依存するため、この版には入れていない。
 """
 import os
 import tempfile
@@ -81,6 +81,49 @@ class TestBeta2Features(unittest.TestCase):
                 # 正規化するため、tempfile の "\" 付きパスと文字列では
                 # 一致しない。Path 同士で比べる（区切り文字を吸収する）。
                 self.assertEqual([Path(p) for p in called], [Path(td)])
+        finally:
+            win.close()
+
+    def test_sub_history_menu_uses_recent_files(self):
+        from ui.main_window import MainWindow
+
+        win = MainWindow()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                paths = []
+                for name in ("alpha.pdf", "beta.pdf"):
+                    p = os.path.join(td, name)
+                    with open(p, "wb") as f:
+                        f.write(b"%PDF-1.4\n")
+                    paths.append(p)
+                for p in paths:
+                    win._add_recent_file(p)
+                pm = win.page_manager
+                pm._refresh_sub_history_menu()
+                texts = [a.text() for a in pm.menu_sub_history.actions()]
+                self.assertIn("alpha.pdf", texts)
+                self.assertIn("beta.pdf", texts)
+                # 選ぶと load_sub_pdf_from_path にそのパスが渡る
+                loaded = []
+                pm.load_sub_pdf_from_path = lambda fp: loaded.append(fp)
+                pm._refresh_sub_history_menu()
+                for act in pm.menu_sub_history.actions():
+                    if act.text() == "alpha.pdf":
+                        act.trigger()
+                self.assertEqual(loaded, [os.path.abspath(paths[0])])
+        finally:
+            win.close()
+
+    def test_sub_history_menu_empty_state(self):
+        from ui.main_window import MainWindow
+
+        win = MainWindow()
+        try:
+            pm = win.page_manager
+            pm._refresh_sub_history_menu()
+            actions = pm.menu_sub_history.actions()
+            self.assertEqual(len(actions), 1)
+            self.assertFalse(actions[0].isEnabled())
         finally:
             win.close()
 
