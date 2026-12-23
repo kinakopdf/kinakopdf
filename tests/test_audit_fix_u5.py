@@ -121,9 +121,9 @@ class TestAuditFixU5(unittest.TestCase):
                     0, fitz.Rect(0, 0, 10, 10)
                 )
             )
-            # （注：ocr-plus にはスクロール表示でのマーカー追加・消去
-            # （_add_highlights_in_scroll_rect 等）がないため、ここでは
-            # 座標変換の 2 件だけを確かめる。）
+            # （注：ここでは座標変換の 2 件だけを確かめる。マーカーの
+            # 追加・消去（_add_highlights_in_scroll_rect 等）は
+            # tests/test_scroll_cover.py で確かめる。）
         finally:
             self.viewer._scroll_page_geometry = orig_geometry
 
@@ -157,8 +157,7 @@ class TestAuditFixU5(unittest.TestCase):
             )
             self.viewer.mousePressEvent(press)
             # マーカーのドラッグは始まっていないこと。
-            # （注：ocr-plus のスクロール表示にはマーカーのドラッグ自体が
-            # なく、_scroll_hl_start もないため drag_rect_item だけ見る。）
+            self.assertIsNone(self.viewer._scroll_hl_start)
             self.assertIsNone(self.viewer.drag_rect_item)
             move = QMouseEvent(
                 QEvent.Type.MouseMove,
@@ -188,9 +187,7 @@ class TestAuditFixU5(unittest.TestCase):
             self.viewer._space_pressed = False
 
     def test_highlight_mode_left_drag_starts_marker_without_space(self):
-        # ocr-plus に合わせた対照：ocr-plus のスクロール表示では編集が
-        # できないため、Space なしの左ドラッグでもマーカーのドラッグは
-        # 始まらず、注釈も追加されないこと（main とは挙動が違う）。
+        # 対照：Space なしの左ドラッグは従来どおりマーカーのドラッグになる。
         from PyQt6.QtCore import QEvent, QPointF, Qt
         from PyQt6.QtGui import QMouseEvent
 
@@ -206,7 +203,8 @@ class TestAuditFixU5(unittest.TestCase):
             Qt.KeyboardModifier.NoModifier,
         )
         self.viewer.mousePressEvent(press)
-        self.assertIsNone(self.viewer.drag_rect_item)
+        self.assertIsNotNone(self.viewer._scroll_hl_start)
+        self.assertIsNotNone(self.viewer.drag_rect_item)
         release = QMouseEvent(
             QEvent.Type.MouseButtonRelease,
             QPointF(400, 300),
@@ -215,7 +213,7 @@ class TestAuditFixU5(unittest.TestCase):
             Qt.KeyboardModifier.NoModifier,
         )
         self.viewer.mouseReleaseEvent(release)
-        self.assertEqual(self.viewer.page_annotations.get(0, []), [])
+        self.assertIsNone(self.viewer._scroll_hl_start)
 
     def _make_cropbox_edge_doc(self):
         # 中心が cropbox の辺上にちょうど載るヒットを作る文書。
