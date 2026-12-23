@@ -226,7 +226,13 @@ class TestMissingModelInfo(unittest.TestCase):
         self.assertIsNone(ndl_ocr.missing_model_info())
 
     def test_no_ndlocr_lite_returns_none(self):
-        sys.modules.pop("model_download", None)
+        # sys.modules から pop するだけでは、NDLOCR-Lite が入っている
+        # 環境では import が本物の model_download を読み直してしまい、
+        # モデル不足の dict が返って FAIL する。None を入れておくと
+        # import が ImportError になり、環境によらず「読めない」状態を
+        # 再現できる（missing_model_info は except Exception で None
+        # を返す）。tearDown で元の fake に戻す。
+        sys.modules["model_download"] = None
         self.assertIsNone(ndl_ocr.missing_model_info())
 
     def test_base_dir_failure_raises(self):
@@ -278,12 +284,21 @@ class TestEngineLoadCancel(unittest.TestCase):
         ndl_ocr._ENGINE = None
         ndl_ocr._load_thread = None
         ndl_ocr._load_error = None
+        # _ensure_engine は読み込みスレッドを立てる前に
+        # missing_model_info() を見る。NDLOCR-Lite が入っている環境では
+        # モデルが未取得のため dict が返り、承認なしでは
+        # ModelDownloadConfirmationRequired になって読み込みスレッドが
+        # 立たない。モデルが揃っているふりをして、読み込みが遅い状態を
+        # 環境によらず再現する。
+        self._orig_missing = ndl_ocr.missing_model_info
+        ndl_ocr.missing_model_info = lambda: None
 
     def tearDown(self):
         self._release.set()
         thread = ndl_ocr._load_thread
         if thread is not None:
             thread.join(timeout=5)
+        ndl_ocr.missing_model_info = self._orig_missing
         ndl_ocr._load_engine_sync = self._orig_sync
         ndl_ocr._ENGINE = self._orig_engine
         ndl_ocr._load_thread = self._orig_thread
@@ -636,3 +651,4 @@ class TestOffsetMediaboxApply:
         # 一部を取りこぼすことがあるため、入った文字の一部で確認）
         assert "セット" in doc[0].get_text()
         doc.close()
+

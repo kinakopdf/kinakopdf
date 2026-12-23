@@ -12,9 +12,10 @@ Secure Local PDF Editor - メインエントリポイント
 """
 import os
 import sys
+import threading
 import traceback
 
-from PyQt6.QtCore import QEvent, Qt, QTimer
+from PyQt6.QtCore import QObject, QEvent, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QGuiApplication, QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
@@ -89,6 +90,36 @@ class PDFEditorApplication(QApplication):
             QTimer.singleShot(50, lambda p=filepath: win.open_file_from_path(p))
 
 
+def _show_error_dialog(message: str):
+    """メインスレッド上で安全にエラーダイアログを表示する"""
+    app = QApplication.instance()
+    if app is not None:
+        active_win = app.activeWindow()
+        QMessageBox.critical(
+            active_win,
+            "エラーが発生しました",
+            f"処理中にエラーが発生しましたが、編集中のデータは維持されています。\n\n{message}",
+        )
+
+
+class _ErrorDialogBridge(QObject):
+    """サブスレッドの例外をメインスレッドのダイアログへ回す橋渡し。
+
+    pyqtSignal の emit は、送り先が別スレッドに属していれば自動で
+    キュー経由になる（QueuedConnection）。QTimer.singleShot の
+    3引数形（受信者付き）は PyQt6 にはないため使えない
+    （TypeError になる）。main() で生成し、メインスレッド所属にする。
+    """
+    showError = pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.showError.connect(_show_error_dialog)
+
+
+_error_bridge = None  # main() で生成する（メインスレッド所属にするため）
+
+
 def _global_exception_hook(exctype, value, tb):
     """万が一予期せぬ例外が発生してもアプリごと強制終了せずエラー内容を表示して作業データを守る"""
     err_msg = "".join(traceback.format_exception(exctype, value, tb))
@@ -98,13 +129,23 @@ def _global_exception_hook(exctype, value, tb):
         except Exception:
             pass
     app = QApplication.instance()
-    if app is not None:
-        active_win = app.activeWindow()
-        QMessageBox.critical(
-            active_win,
-            "エラーが発生しました",
-            f"処理中にエラーが発生しましたが、編集中のデータは維持されています。\n\n{value}",
-        )
+    if app is None:
+        return
+    msg_text = str(value)
+    # メインスレッドなら直接表示、サブスレッドなら橋渡しのシグナルで
+    # メインスレッドのイベントキューへ送る（ワーカースレッドから直接
+    # QMessageBox を出すとクラッシュするため）。
+    if threading.current_thread() is threading.main_thread():
+        _show_error_dialog(msg_text)
+    elif _error_bridge is not None:
+        _error_bridge.showError.emit(msg_text)
+    # ブリッジがまだない場合（起動直前の例外など）は stderr への出力
+    # だけで済ませ、ダイアログは出さない。
+
+
+def _threading_exception_hook(args):
+    """Python 3.8以降のサブスレッド例外用フック"""
+    _global_exception_hook(args.exc_type, args.exc_value, args.exc_traceback)
 
 
 def _run_ocr_selftest() -> int:
@@ -159,6 +200,7 @@ def main():
     except Exception:
         pass
     sys.excepthook = _global_exception_hook
+    threading.excepthook = _threading_exception_hook
     if "--ocr-selftest" in sys.argv:
         sys.exit(_run_ocr_selftest())
     try:
@@ -191,6 +233,8 @@ def main():
 
     app = PDFEditorApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    global _error_bridge
+    _error_bridge = _ErrorDialogBridge()
     icon_path = get_app_icon_path(prefer_ico=(sys.platform == "win32"))
     if icon_path:
         app.setWindowIcon(QIcon(icon_path))

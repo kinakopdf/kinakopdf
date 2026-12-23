@@ -30,8 +30,11 @@ jobs:
       - name: Run tests first (fail the build if tests fail)
         run: |
           python -m unittest tests.test_core_logic -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest tests.test_ndl_ocr -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m unittest tests.test_deskew tests.test_merge_pages tests.test_perspective tests.test_photo_to_pdf tests.test_receipt_split tests.test_stroked_text_width -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         env:
           QT_QPA_PLATFORM: offscreen
       - name: Stage NDLOCR-Lite models and config

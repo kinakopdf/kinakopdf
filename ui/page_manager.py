@@ -1310,7 +1310,15 @@ class PageManager(QDockWidget):
         max_concurrent = max(2, min(4, self.thread_pool.maxThreadCount()))
 
         while active_tasks < max_concurrent and (self._pending_main_thumbs or self._pending_sub_thumbs):
-            if self._pending_main_thumbs and self.main.viewer.current_pdf:
+            # 文書が閉じられた後にタイマーが発火することがある（テストや
+            # ウィンドウ close 直後）。閉じた文書の真偽判定は ValueError を
+            # 吐くため、is_closed で明示的に弾く。
+            _main_doc = self.main.viewer.current_pdf
+            if (
+                self._pending_main_thumbs
+                and _main_doc is not None
+                and not _main_doc.is_closed
+            ):
                 idx = self._pick_priority_index(
                     self.list_widget,
                     self._pending_main_thumbs,
@@ -1323,7 +1331,7 @@ class PageManager(QDockWidget):
                     task = ThumbnailTask(
                         list_type="main",
                         page_idx=idx,
-                        doc=self.main.viewer.current_pdf,
+                        doc=_main_doc,
                         gen_id=self._main_generation_id,
                         ann_list=ann_list,
                         thumb_scale=self._current_render_scale(),
@@ -1334,7 +1342,12 @@ class PageManager(QDockWidget):
                     active_tasks += 1
                     continue
 
-            if self._pending_sub_thumbs and self.sub_pdf:
+            _sub_doc = self.sub_pdf
+            if (
+                self._pending_sub_thumbs
+                and _sub_doc is not None
+                and not _sub_doc.is_closed
+            ):
                 idx = self._pick_priority_index(
                     self.sub_list_widget,
                     self._pending_sub_thumbs,
@@ -1345,7 +1358,7 @@ class PageManager(QDockWidget):
                     task = ThumbnailTask(
                         list_type="sub",
                         page_idx=idx,
-                        doc=self.sub_pdf,
+                        doc=_sub_doc,
                         gen_id=self._sub_generation_id,
                         ann_list=[],
                         thumb_scale=self._current_render_scale(),
@@ -1376,11 +1389,21 @@ class PageManager(QDockWidget):
             # staying a placeholder forever.
             if list_type == "main":
                 self._in_flight_main_thumbs.discard(page_idx)
-                if self.main.viewer.current_pdf and 0 <= page_idx < self.list_widget.count():
+                _main_doc = self.main.viewer.current_pdf
+                if (
+                    _main_doc is not None
+                    and not _main_doc.is_closed
+                    and 0 <= page_idx < self.list_widget.count()
+                ):
                     self._pending_main_thumbs.add(page_idx)
             else:
                 self._in_flight_sub_thumbs.discard(page_idx)
-                if self.sub_pdf and 0 <= page_idx < self.sub_list_widget.count():
+                _sub_doc = self.sub_pdf
+                if (
+                    _sub_doc is not None
+                    and not _sub_doc.is_closed
+                    and 0 <= page_idx < self.sub_list_widget.count()
+                ):
                     self._pending_sub_thumbs.add(page_idx)
             self._trigger_thumb_queue()
             return
@@ -1390,14 +1413,24 @@ class PageManager(QDockWidget):
 
         if list_type == "main":
             self._in_flight_main_thumbs.discard(page_idx)
-            if self.main.viewer.current_pdf and page_idx < self.list_widget.count():
+            _main_doc = self.main.viewer.current_pdf
+            if (
+                _main_doc is not None
+                and not _main_doc.is_closed
+                and page_idx < self.list_widget.count()
+            ):
                 item = self.list_widget.item(page_idx)
                 if item is not None:
                     item.setText(label)
                     item.setIcon(icon)
         elif list_type == "sub":
             self._in_flight_sub_thumbs.discard(page_idx)
-            if self.sub_pdf and page_idx < self.sub_list_widget.count():
+            _sub_doc = self.sub_pdf
+            if (
+                _sub_doc is not None
+                and not _sub_doc.is_closed
+                and page_idx < self.sub_list_widget.count()
+            ):
                 item = self.sub_list_widget.item(page_idx)
                 if item is not None:
                     item.setText(str(page_idx + 1))
