@@ -202,7 +202,7 @@ class BasePageListWidget(QListWidget):
 
 class MainPageListWidget(BasePageListWidget):
     reorderRequested = pyqtSignal(list, int)
-    pagesDropped = pyqtSignal(int, bytes)
+    pagesDropped = pyqtSignal(int, object)
     filesDropped = pyqtSignal(int, list)
 
     def __init__(self, doc_provider, annot_provider, parent=None):
